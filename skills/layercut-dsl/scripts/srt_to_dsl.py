@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-srt_to_dsl.py (v1.0.1): Convert a narration .srt subtitle file directly into
+srt_to_dsl.py (v1.0.2): Convert a narration .srt subtitle file directly into
 a safe-zone-compliant, parallax-animated LayerCut DSL (.yaml or .json) storyboard.
 """
 

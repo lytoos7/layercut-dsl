@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-render_layercut.py (v1.0.1): Bounded-memory multi-core CLI renderer for LayerCut DSL.
+render_layercut.py (v1.0.2): Bounded-memory multi-core CLI renderer for LayerCut DSL.
 Supports:
 - Dual backends: `--backend pillow` (fast tight-bbox raster, default) or `--backend resvg`
   (compiles YAML -> SVG via svg_compiler.py and rasterizes via `resvg`), or `--backend auto`.
@@ -191,7 +191,7 @@ def run_doctor() -> dict:
     ffmpeg = shutil.which("ffmpeg")
     resvg = shutil.which("resvg")
     return {
-        "version": "1.0.1",
+        "version": "1.0.2",
         "python": sys.version.split()[0],
         "cpu_cores": os.cpu_count() or 1,
         "yaml_parser": yaml_backend,

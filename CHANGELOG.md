@@ -5,6 +5,12 @@ All notable changes to `layercut-dsl` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.2] - 2026-12-04
+
+### Documentation
+- **Honest Performance Figures (`CHANGELOG.md`, `README.md`):** Corrected the v1.0.1 single-core Pillow speedup claim from an estimate (`~3–5x`) to the measured `~1.8x–1.9x` single-core improvement on 1080×1920 24fps renders.
+- **Explicit `resvg` Backend Status (`README.md`, `SKILL.md`):** Clarified that vector SVG compilation (`--export-svg`) and `--backend pillow` are verified by automated tests and CI, while live `--backend resvg` rasterization is marked experimental until tested locally with an installed `resvg` binary.
+
 ## [1.0.1] - 2026-12-04
 
 ### Added
@@ -15,7 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Transparent Validator Reporting (`validate_dsl.py`):** When coordinate validation fails on a layer, non-geometric checks (`enter`/`exit`, `variant`, timing, missing assets) still run, and any skipped geometric checks are explicitly surfaced via `checks-skipped-due-to-coord-error` warnings and the JSON `skipped_checks` array.
 
 ### Performance
-- **~3–5x Faster Full-HD Pillow Rendering (`layercut_engine.py`, `render_layercut.py`):**
+- **~1.8x–1.9x Faster Single-Core Full-HD Pillow Rendering (measured 51.0s->27.0s / 43.8s->24.0s on 96 frames @ 1080x1920) (`layercut_engine.py`, `render_layercut.py`):**
   - Switched internal compositing directly onto an `RGB` base canvas (eliminating full-frame RGBA allocations and final RGBA->RGB conversions).
   - Cropped every static world plate to its tight non-transparent bounding box (`getbbox()`) so parallax resampling scales and pastes only visible pixels, plus tight-cropped UI patch caching and per-scene cache eviction.
   - Upgraded multi-core rendering to scene-aligned byte-budgeted chunks (~38 MB/chunk).

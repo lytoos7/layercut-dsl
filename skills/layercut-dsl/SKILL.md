@@ -39,7 +39,7 @@ Build atmospheric **2.5D flat cinematic illustration dioramas and establishing s
    # Fast 40% proxy animated GIF (works without FFmpeg!)
    python3 skills/layercut-dsl/scripts/render_layercut.py storyboard.yaml --out preview.gif --proxy 0.4 --gif-stride 2 --workers 2
 
-   # Full 1080x1920 H.264 MP4 + audio + cue sheet (--backend pillow | resvg | auto)
+   # Full 1080x1920 H.264 MP4 + audio + cue sheet (--backend pillow [default] | resvg [experimental] | auto)
    python3 skills/layercut-dsl/scripts/render_layercut.py storyboard.yaml \
      --out final_doc.mp4 \
      --backend auto \

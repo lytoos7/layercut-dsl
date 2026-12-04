@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-validate_dsl.py (v1.0.1): Strict, transparent pre-render validator for
+validate_dsl.py (v1.0.2): Strict, transparent pre-render validator for
 LayerCut DSL (.yaml, .yml, .json) storyboards.
 
 Checks:
@@ -135,7 +135,7 @@ def validate_dsl(storyboard: dict, storyboard_dir: Path | None = None) -> dict:
         errors.append({"rule": "missing-scenes", "detail": "Storyboard must contain a non-empty 'scenes' list."})
         return {
             "valid": False,
-            "version": "1.0.1",
+            "version": "1.0.2",
             "safezone_profile": safezone_profile,
             "errors": errors,
             "warnings": warnings,
@@ -339,7 +339,7 @@ def validate_dsl(storyboard: dict, storyboard_dir: Path | None = None) -> dict:
 
     return {
         "valid": len(errors) == 0,
-        "version": "1.0.1",
+        "version": "1.0.2",
         "dimensions": f"{w}x{h}",
         "fps": fps,
         "palette": pal,

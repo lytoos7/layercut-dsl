@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-svg_compiler.py (v1.0.1): Deterministic LayerCut DSL -> Vector SVG compiler.
+svg_compiler.py (v1.0.2): Deterministic LayerCut DSL -> Vector SVG compiler.
 Compiles any frame of a YAML/JSON LayerCut storyboard into a standalone
 <svg viewBox="0 0 W H"> document with 2.5D depth-stratified parallax transforms,
 multi-stop sky gradients, flat-cinematic silhouettes, animated actors, particles,

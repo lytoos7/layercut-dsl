@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-layercut_engine.py (v1.0.1): High-speed zero-browser 2.5D flat cinematic
+layercut_engine.py (v1.0.2): High-speed zero-browser 2.5D flat cinematic
 illustration & parallax rendering engine built on Python 3.10+ and Pillow.
 
 Performance architecture (v1.0.1):

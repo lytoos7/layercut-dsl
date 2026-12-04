@@ -1,4 +1,4 @@
-# 🏔️ LayerCut DSL (`v1.0.1`)
+# 🏔️ LayerCut DSL (`v1.0.2`)
 
 > **Zero-browser 2.5D flat cinematic diorama, parallax, & vector SVG video engine driven by concise YAML.**  
 > Turn 40-line YAML storyboards or `.srt` narrations into depth-stratified 9:16 Reels/Shorts/TikTok or 16:9 widescreen establishing shots — with both a fast tight-bbox **Pillow** backend and a **YAML → Vector SVG (`resvg`)** compiler (no Chromium, no Node.js, no PyYAML required).
@@ -82,7 +82,7 @@ python3 skills/layercut-dsl/scripts/render_layercut.py examples/nusantara_spice_
 ## Scope & Honest Limitations
 
 - **2.5D Diorama & Establishing-Shot Engine (Not Full Character Rigging):** Procedural silhouettes (`architecture`, `actor_layer`) are ideal for atmospheric backgrounds, travel/establishing shots, and stylized historical narration. For hero historical monuments with photorealistic detail (e.g., exact Borobudur carvings) or acting characters, supply custom transparent `.png` artwork via `image_layer` or PNG sprite frames via `actor_layer.sprites`.
-- **Dual Backend Behavior:** `--export-svg` generates clean pure-vector SVG frames (`<linearGradient>`, `<polygon>`, `<text>`), and `--backend resvg` rasterizes those SVGs via the external `resvg` binary. When `resvg` is not installed, `--backend pillow` (default) renders directly via the fast tight-bbox Pillow engine.
+- **Dual Backend Status:** Vector SVG compilation (`--export-svg`) and `--backend pillow` (default, ~1.8x–1.9x faster single-core than naive full-frame RGBA compositing) are fully covered by automated tests and CI. Live rasterization via `--backend resvg` is currently **experimental** (not exercised against an installed `resvg` binary in CI); test locally if you install `resvg` on your PATH.
 - **Built-In YAML Subset:** Zero-dependency YAML supports nested maps, lists, inline arrays/dicts, quoted strings, numbers, booleans, `null`, and comments. Install `PyYAML` for advanced YAML anchors/aliases (`&` / `*`).
 
 ---
