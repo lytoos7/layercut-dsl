@@ -1,0 +1,113 @@
+# Fast 4.0s 2-Scene 9:16 2.5D Parallax Demo (used for README preview assets)
+title: LayerCut DSL — 2.5D Parallax Preview
+width: 1080
+height: 1920
+fps: 24
+palette: nusantara-gold
+seed: 1453
+vignette: 0.32
+letterbox: false
+
+scenes:
+  - id: spice_harbor
+    duration: 2.0
+    transition: cut
+    camera:
+      pan_x: [-0.05, 0.05]
+      pan_y: [0.01, -0.01]
+      zoom: [1.0, 1.11]
+      easing: ease_in_out
+    layers:
+      - type: sky_gradient
+      - type: celestial
+        variant: sun
+        x: 0.45
+        y: 0.44
+        radius: 0.14
+        depth: 0.08
+      - type: mountains
+        y: 0.65
+        height: 0.19
+        ridges: 2
+        haze: 0.36
+        depth: 0.25
+      - type: ocean
+        y: 0.66
+        depth: 0.48
+        waves: true
+      - type: architecture
+        variant: ships
+        y: 0.68
+        count: 2
+        depth: 0.72
+        bob: true
+      - type: foreground_frame
+        variant: palms
+        depth: 1.24
+      - type: particles
+        variant: birds
+        count: 14
+        depth: 0.90
+      - type: title_card
+        x: 0.43
+        y: 0.27
+        kicker: "LAYERCUT DSL • 2.5D"
+        title: JALUR REMPAH
+        subtitle: "Ilustrasi datar sinematik dari YAML."
+        font_size: 0.040
+        start: 0.05
+        enter: slide_up
+
+  - id: ancient_temple
+    duration: 2.0
+    transition: wipe_left
+    palette: desert-amber
+    camera:
+      pan_x: [0.045, -0.045]
+      pan_y: [0.015, -0.01]
+      zoom: [1.0, 1.12]
+      easing: ease_in_out
+    layers:
+      - type: sky_gradient
+      - type: celestial
+        variant: sun
+        x: 0.46
+        y: 0.40
+        radius: 0.15
+        depth: 0.08
+      - type: mountains
+        y: 0.62
+        height: 0.20
+        ridges: 2
+        haze: 0.34
+        depth: 0.24
+      - type: architecture
+        variant: temples
+        x: 0.45
+        y: 0.64
+        scale: 1.18
+        haze: 0.06
+        depth: 0.64
+      - type: actor_layer
+        variant: traveler
+        motion: walk_right
+        x: 0.38
+        y: 0.76
+        scale: 1.15
+        speed: 0.055
+        depth: 0.92
+      - type: foreground_frame
+        variant: hills
+        depth: 1.24
+      - type: particles
+        variant: dust
+        count: 30
+        depth: 0.95
+      - type: caption_bar
+        x: 0.43
+        y: 0.24
+        w: 0.70
+        h: 0.13
+        text: "Paralaks 2.5D multi-lapisan, ekspor SVG/MP4, siap Reels & Shorts."
+        start: 0.15
+        enter: fade

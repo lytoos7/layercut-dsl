@@ -1,0 +1,292 @@
+# 30-Second 9:16 Flat Cinematic 2.5D Documentary — Jalur Rempah Nusantara
+title: Jalur Rempah Nusantara
+width: 1080
+height: 1920
+fps: 24
+palette: nusantara-gold
+seed: 1453
+vignette: 0.34
+letterbox: false
+
+scenes:
+  - id: sc01_voyage_hook
+    duration: 5.0
+    transition: cut
+    camera:
+      pan_x: [-0.045, 0.045]
+      pan_y: [0.01, -0.01]
+      zoom: [1.0, 1.10]
+      easing: ease_in_out
+    layers:
+      - type: sky_gradient
+      - type: celestial
+        variant: sun
+        x: 0.45
+        y: 0.42
+        radius: 0.14
+        depth: 0.08
+      - type: mountains
+        y: 0.65
+        height: 0.19
+        ridges: 2
+        haze: 0.38
+        depth: 0.24
+      - type: ocean
+        y: 0.66
+        depth: 0.48
+        waves: true
+      - type: architecture
+        variant: ships
+        y: 0.68
+        count: 2
+        depth: 0.72
+        bob: true
+      - type: foreground_frame
+        variant: palms
+        depth: 1.24
+      - type: particles
+        variant: birds
+        count: 14
+        depth: 0.90
+      - type: title_card
+        x: 0.43
+        y: 0.29
+        kicker: "SEJARAH NUSANTARA • 2.5D"
+        title: JALUR REMPAH
+        subtitle: "Kapal pelaut Nusantara menaklukkan dua samudra."
+        font_size: 0.040
+        start: 0.15
+        enter: slide_up
+
+  - id: sc02_spice_gold
+    duration: 5.0
+    transition: crossfade
+    palette: desert-amber
+    camera:
+      pan_x: [0.04, -0.04]
+      pan_y: [-0.01, 0.01]
+      zoom: [1.02, 1.12]
+      easing: ease_in_out
+    layers:
+      - type: sky_gradient
+      - type: celestial
+        variant: sun
+        x: 0.46
+        y: 0.36
+        radius: 0.15
+        depth: 0.08
+      - type: mountains
+        y: 0.63
+        height: 0.24
+        ridges: 3
+        haze: 0.30
+        depth: 0.28
+      - type: foreground_frame
+        variant: hills
+        depth: 1.20
+      - type: particles
+        variant: dust
+        count: 34
+        depth: 0.95
+      - type: stat_callout
+        x: 0.43
+        y: 0.31
+        value: "1 KG = EMAS"
+        label: "HARGA PALA & CENGKIH DI EROPA"
+        font_size: 0.048
+        start: 0.20
+        enter: pop
+      - type: caption_bar
+        x: 0.43
+        y: 0.61
+        w: 0.70
+        h: 0.13
+        text: "Dari kepulauan Maluku, rempah bernilai lebih tinggi dari emas murni."
+        start: 0.45
+        enter: fade
+
+  - id: sc03_star_navigation
+    duration: 5.0
+    transition: wipe_left
+    palette: nordic-mist
+    camera:
+      pan_x: [-0.04, 0.04]
+      pan_y: [0.015, -0.015]
+      zoom: [1.0, 1.09]
+      easing: ease_in_out
+    layers:
+      - type: sky_gradient
+      - type: celestial
+        variant: moon
+        x: 0.48
+        y: 0.28
+        radius: 0.11
+        depth: 0.08
+      - type: particles
+        variant: stars
+        count: 65
+        depth: 0.15
+      - type: ocean
+        y: 0.64
+        depth: 0.46
+        waves: true
+      - type: architecture
+        variant: ships
+        y: 0.66
+        count: 3
+        depth: 0.70
+        bob: true
+      - type: foreground_frame
+        variant: hills
+        depth: 1.25
+      - type: lower_third
+        x: 0.08
+        y: 0.56
+        w: 0.68
+        h: 0.11
+        title: "Navigasi Bintang & Muson"
+        subtitle: "SAMUDRA HINDIA • ABAD KE-9"
+        start: 0.25
+        enter: slide_left
+
+  - id: sc04_grand_temples
+    duration: 5.0
+    transition: crossfade
+    palette: nusantara-gold
+    camera:
+      pan_x: [0.035, -0.035]
+      pan_y: [0.02, -0.01]
+      zoom: [1.0, 1.11]
+      easing: ease_in_out
+    layers:
+      - type: sky_gradient
+      - type: celestial
+        variant: sun
+        x: 0.44
+        y: 0.34
+        radius: 0.13
+        depth: 0.08
+      - type: mountains
+        y: 0.66
+        height: 0.22
+        ridges: 2
+        haze: 0.35
+        depth: 0.25
+      - type: architecture
+        variant: temples
+        x: 0.45
+        y: 0.64
+        scale: 1.18
+        haze: 0.06
+        depth: 0.64
+      - type: actor_layer
+        variant: scholar
+        motion: walk_right
+        x: 0.40
+        y: 0.76
+        scale: 1.10
+        speed: 0.045
+        depth: 0.90
+      - type: foreground_frame
+        variant: palms
+        depth: 1.25
+      - type: particles
+        variant: dust
+        count: 32
+        depth: 0.95
+      - type: caption_bar
+        x: 0.43
+        y: 0.24
+        w: 0.70
+        h: 0.13
+        text: "Candi dan bandar dagang megah menjadi pusat pertemuan peradaban dunia."
+        start: 0.30
+        enter: slide_up
+
+  - id: sc05_fortress_clash
+    duration: 5.0
+    transition: dip_to_black
+    palette: noir-crimson
+    camera:
+      pan_x: [-0.04, 0.04]
+      pan_y: [0.0, -0.015]
+      zoom: [1.04, 1.14]
+      easing: ease_in_out
+    layers:
+      - type: sky_gradient
+      - type: celestial
+        variant: eclipse
+        x: 0.45
+        y: 0.31
+        radius: 0.12
+        depth: 0.10
+      - type: mountains
+        y: 0.64
+        height: 0.18
+        ridges: 2
+        haze: 0.28
+        depth: 0.28
+      - type: architecture
+        variant: fortress
+        y: 0.68
+        scale: 0.95
+        depth: 0.66
+      - type: foreground_frame
+        variant: pillars
+        depth: 1.24
+      - type: particles
+        variant: embers
+        count: 42
+        depth: 1.00
+      - type: caption_bar
+        x: 0.43
+        y: 0.60
+        w: 0.70
+        h: 0.13
+        text: "Perebutan monopoli rempah memicu pertempuran benteng selama berabad-abad."
+        start: 0.25
+        enter: fade
+
+  - id: sc06_legacy_closing
+    duration: 5.0
+    transition: crossfade
+    palette: nusantara-gold
+    camera:
+      pan_x: [0.03, -0.03]
+      pan_y: [-0.01, 0.01]
+      zoom: [1.10, 1.0]
+      easing: ease_out
+    layers:
+      - type: sky_gradient
+      - type: celestial
+        variant: sun
+        x: 0.45
+        y: 0.40
+        radius: 0.15
+        depth: 0.08
+      - type: ocean
+        y: 0.65
+        depth: 0.46
+        waves: true
+      - type: architecture
+        variant: ships
+        y: 0.67
+        count: 2
+        depth: 0.70
+        bob: true
+      - type: foreground_frame
+        variant: hills
+        depth: 1.22
+      - type: particles
+        variant: dust
+        count: 28
+        depth: 0.92
+      - type: title_card
+        x: 0.43
+        y: 0.34
+        kicker: "WARISAN MARITIM"
+        title: JEJAK ABADI
+        subtitle: "Jalur Rempah tetap hidup di dapur dan sejarah dunia."
+        font_size: 0.042
+        start: 0.20
+        enter: slide_up

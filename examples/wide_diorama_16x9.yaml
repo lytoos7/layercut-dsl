@@ -1,0 +1,55 @@
+# 16:9 Horizontal Widescreen 2.5D Flat Cinematic Diorama
+title: Giza Twilight — 16:9 2.5D Diorama
+width: 1920
+height: 1080
+fps: 24
+palette: desert-amber
+seed: 2560
+vignette: 0.36
+letterbox: true
+
+scenes:
+  - id: giza_twilight
+    duration: 4.0
+    transition: cut
+    camera:
+      pan_x: [-0.05, 0.05]
+      pan_y: [0.01, -0.01]
+      zoom: [1.0, 1.10]
+      easing: ease_in_out
+    layers:
+      - type: sky_gradient
+      - type: celestial
+        variant: sun
+        x: 0.50
+        y: 0.46
+        radius: 0.16
+        depth: 0.08
+      - type: mountains
+        y: 0.72
+        height: 0.16
+        ridges: 2
+        haze: 0.35
+        depth: 0.25
+      - type: architecture
+        variant: pyramids
+        x: 0.52
+        y: 0.75
+        scale: 1.15
+        depth: 0.64
+      - type: foreground_frame
+        variant: hills
+        depth: 1.25
+      - type: particles
+        variant: dust
+        count: 36
+        depth: 0.95
+      - type: title_card
+        x: 0.50
+        y: 0.32
+        kicker: "ARCHIVAL DIORAMA • 2560 BCE"
+        title: GREAT PYRAMIDS
+        subtitle: "Built purely from 40 lines of declarative YAML."
+        font_size: 0.064
+        start: 0.20
+        enter: slide_up

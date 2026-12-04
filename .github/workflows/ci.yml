@@ -1,0 +1,45 @@
+name: LayerCut DSL CI
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+
+jobs:
+  test-validate-and-render:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Pillow & FFmpeg
+        run: |
+          pip install -r requirements.txt
+          sudo apt-get update && sudo apt-get install -y ffmpeg
+
+      - name: Run Unit Tests
+        run: python3 -m unittest discover -s tests -v
+
+      - name: Strictly Validate All Example Storyboards
+        run: |
+          python3 skills/layercut-dsl/scripts/validate_dsl.py examples/nusantara_spice_route_30s.yaml --strict
+          python3 skills/layercut-dsl/scripts/validate_dsl.py examples/reel_parallax_preview.yaml --strict
+          python3 skills/layercut-dsl/scripts/validate_dsl.py examples/wide_diorama_16x9.yaml --strict
+
+      - name: Render Smoke Tests (SVG, PNG, Compact GIF, SRT-to-YAML, and MP4 + WAV Audio Mux)
+        run: |
+          mkdir -p out
+          python3 examples/generate_demo_audio.py --storyboard examples/reel_parallax_preview.yaml --out out/drone.wav
+          python3 skills/layercut-dsl/scripts/render_layercut.py examples/reel_parallax_preview.yaml --frame 2.8 --export-svg out/temple.svg
+          python3 skills/layercut-dsl/scripts/render_layercut.py examples/reel_parallax_preview.yaml --frame 1.0 --show-safezone --out out/poster.png
+          python3 skills/layercut-dsl/scripts/render_layercut.py examples/reel_parallax_preview.yaml --proxy 0.35 --workers 2 --gif-stride 2 --out out/preview.gif
+          python3 skills/layercut-dsl/scripts/render_layercut.py examples/reel_parallax_preview.yaml --proxy 0.5 --workers 2 --audio out/drone.wav --audio-fit pad --cue-sheet out/cues.json --out out/parallax_smoke.mp4
+          python3 skills/layercut-dsl/scripts/srt_to_dsl.py examples/nusantara_spice_route_30s.srt --out out/from_srt.yaml
+          python3 skills/layercut-dsl/scripts/validate_dsl.py out/from_srt.yaml --strict
+          ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 out/parallax_smoke.mp4
