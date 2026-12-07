@@ -1,0 +1,3 @@
+Pillow>=10.1.0
+# Optional: PyYAML>=6.0 (the built-in stdlib parser is used when absent)
+# Optional: CairoSVG>=2.7 (in-process SVG rasterization for --backend resvg/auto)

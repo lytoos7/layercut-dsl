@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-srt_to_dsl.py (v1.0.2): Convert a narration .srt subtitle file directly into
+srt_to_dsl.py (v1.1.0): Convert a narration .srt subtitle file directly into
 a safe-zone-compliant, parallax-animated LayerCut DSL (.yaml or .json) storyboard.
 """
 
@@ -9,6 +9,13 @@ import json
 import re
 import sys
 from pathlib import Path
+
+# Bootstrap: sibling modules must be importable even when this file is
+# imported (not run as a script) or re-imported by a multiprocessing
+# `spawn` worker, where the caller's runtime sys.path mutations are absent.
+_SCRIPTS_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPTS_DIR)
 
 from dsl_parser import dump_yaml_stdlib
 
@@ -32,7 +39,11 @@ def parse_srt(raw: str) -> list[dict]:
         m = re.search(r"(\d{1,2}:\d{2}:\d{2}[,.]\d{1,3})\s*-->\s*(\d{1,2}:\d{2}:\d{2}[,.]\d{1,3})", tline)
         if not m:
             continue
-        text = " ".join(re.sub(r"<[^>]+>", "", ln) for ln in lines if ln != tline and not ln.isdigit()).strip()
+        # Caption text is everything AFTER the timing line. The numeric cue
+        # index sits BEFORE it, so position-based splitting keeps legitimate
+        # numeric-only captions (e.g. "1945") instead of dropping them.
+        tpos = lines.index(tline)
+        text = " ".join(re.sub(r"<[^>]+>", "", ln) for ln in lines[tpos + 1:]).strip()
         if text:
             cues.append({"start": parse_srt_time(m.group(1)), "end": parse_srt_time(m.group(2)), "text": text})
     return cues
@@ -57,8 +68,18 @@ def convert_srt_to_dsl(
 
     scenes = []
     for idx, cue in enumerate(cues):
-        next_start = cues[idx + 1]["start"] if idx + 1 < len(cues) else cue["end"]
-        dur = max(1.2, round(max(cue["end"], next_start) - cue["start"], 2))
+        # Scenes are sequential, so anchor scene boundaries to the narration
+        # timeline itself: the first scene starts at t=0 (any intro silence
+        # before cue 1 becomes part of scene 1), each scene runs until the
+        # next cue starts, and no minimum-duration clamp is applied — clamping
+        # short cues would cumulatively drift scenes away from the audio.
+        scene_start = 0.0 if idx == 0 else cue["start"]
+        if idx + 1 < len(cues) and cues[idx + 1]["start"] > scene_start:
+            scene_end = cues[idx + 1]["start"]
+        else:
+            scene_end = cue["end"]
+        dur = round(max(0.1, scene_end - scene_start), 2)
+        caption_start = round(cue["start"] - scene_start, 2)
         pan_dir = 1.0 if idx % 2 == 0 else -1.0
 
         layers = [
@@ -86,7 +107,7 @@ def convert_srt_to_dsl(
                 "title": title.upper()[:34],
                 "subtitle": cue["text"] if len(cue["text"]) <= 68 else cue["text"][:65] + "...",
                 "font_size": 0.036 if is_vertical else 0.060,
-                "start": 0.0,
+                "start": caption_start,
                 "enter": "slide_up",
             })
         else:
@@ -98,7 +119,7 @@ def convert_srt_to_dsl(
                 "h": 0.14 if is_vertical else 0.16,
                 "text": cue["text"],
                 "font_size": 0.021 if is_vertical else 0.030,
-                "start": 0.05,
+                "start": round(caption_start + 0.05, 2),
                 "enter": "fade",
             })
 

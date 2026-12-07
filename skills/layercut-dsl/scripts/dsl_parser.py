@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-dsl_parser.py (v1.0.2): Zero-dependency YAML & JSON storyboard loader for LayerCut DSL.
+dsl_parser.py (v1.1.0): Zero-dependency YAML & JSON storyboard loader for LayerCut DSL.
 Uses PyYAML automatically if installed; otherwise uses a clean built-in parser
 supporting nested mappings, sequences, inline arrays [a, b], quoted strings,
 booleans, numbers, null, and # comments.
@@ -79,9 +79,10 @@ def _parse_scalar(raw: str) -> Any:
     s = raw.strip()
     if s == "" or s in ("null", "Null", "NULL", "~"):
         return None
-    if s in ("true", "True", "TRUE"):
+    # YAML 1.1 booleans, aligned with PyYAML's safe_load resolution
+    if s in ("true", "True", "TRUE", "yes", "Yes", "YES", "on", "On", "ON"):
         return True
-    if s in ("false", "False", "FALSE"):
+    if s in ("false", "False", "FALSE", "no", "No", "NO", "off", "Off", "OFF"):
         return False
     if (s.startswith('"') and s.endswith('"')) or (s.startswith("'") and s.endswith("'")):
         if s.startswith('"'):
@@ -101,7 +102,7 @@ def _parse_scalar(raw: str) -> Any:
             return {}
         out: dict[str, Any] = {}
         for pair in _split_inline_items(inner):
-            k, v = _split_key_value(pair)
+            k, v = _split_key_value(pair, tight=True)
             out[k] = _parse_scalar(v)
         return out
     if re.fullmatch(r"-?\d+", s):
@@ -111,7 +112,7 @@ def _parse_scalar(raw: str) -> Any:
     return s
 
 
-def _split_key_value(text: str) -> tuple[str, str]:
+def _split_key_value(text: str, tight: bool = False) -> tuple[str, str]:
     in_single = False
     in_double = False
     for i, ch in enumerate(text):
@@ -120,7 +121,9 @@ def _split_key_value(text: str) -> tuple[str, str]:
         elif ch == '"' and not in_single:
             in_double = not in_double
         elif ch == ":" and not in_single and not in_double:
-            if i + 1 == len(text) or text[i + 1].isspace():
+            # Block mappings require ": " (or end of line); inline flow
+            # mappings such as {a: 1} also accept a tight "a:1" split.
+            if i + 1 == len(text) or text[i + 1].isspace() or tight:
                 key = text[:i].strip().strip("'\"")
                 val = text[i + 1:].strip()
                 return key, val
@@ -237,7 +240,12 @@ def parse_yaml_stdlib(text: str) -> Any:
                     mapping[k] = None
         return mapping, idx
 
-    result, _ = parse_block(0, tokens[0][0])
+    result, end_idx = parse_block(0, tokens[0][0])
+    if end_idx < len(tokens):
+        raise ValueError(
+            f"Line {tokens[end_idx][2]}: Unable to parse the remaining content "
+            f"({tokens[end_idx][1]!r}); check indentation and structure."
+        )
     return result
 
 
@@ -257,6 +265,28 @@ def load_dsl_file(path: Path) -> dict[str, Any]:
     return data
 
 
+_YAML_RESERVED_WORDS = {"true", "false", "null", "yes", "no", "on", "off", "y", "n", "~"}
+_YAML_PLAIN_FORBIDDEN_FIRST = "-?:,[]{}#&*!|>'\"%@`"
+
+
+def _needs_yaml_quote(s: str) -> bool:
+    """True when a plain (unquoted) YAML scalar would not round-trip safely."""
+    if s == "" or s != s.strip():
+        return True
+    if s.lower() in _YAML_RESERVED_WORDS:
+        return True
+    if s[0] in _YAML_PLAIN_FORBIDDEN_FIRST:
+        return True
+    if s[-1] == ":" or s.startswith("'") or s.endswith("'"):
+        return True
+    if ": " in s or " #" in s or any(ch in s for ch in ("[", "]", "{", "}", ",", "\n", "\t", '"')):
+        return True
+    # Numeric-looking strings must stay strings on re-parse
+    if re.fullmatch(r"-?\d+", s) or re.fullmatch(r"-?(?:\d+\.\d*|\.\d+)(?:[eE][+-]?\d+)?", s):
+        return True
+    return False
+
+
 def dump_yaml_stdlib(obj: Any, indent: int = 0) -> str:
     """Serialize a Python dict/list cleanly to human-friendly YAML without PyYAML."""
     sp = " " * indent
@@ -269,7 +299,7 @@ def dump_yaml_stdlib(obj: Any, indent: int = 0) -> str:
         if isinstance(v, (int, float)):
             return str(v)
         s = str(v)
-        if s == "" or any(ch in s for ch in (":", "#", "[", "]", "{", "}", "\n", '"')) or s.lower() in ("true", "false", "null", "yes", "no"):
+        if _needs_yaml_quote(s):
             return json.dumps(s, ensure_ascii=False)
         return s
 

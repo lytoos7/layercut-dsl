@@ -5,6 +5,29 @@ All notable changes to `layercut-dsl` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0] - 2026-12-07
+
+### Added
+- **Complete SVG backend:** `image_layer` rendering (assets embedded as data URIs), actor PNG `src`/`sprites` support, scene transitions (`crossfade`, `wipe_left`, `wipe_up`, `dip_to_black`), and UI/world `enter`/`exit` animations (including `pop`) in `svg_compiler.py`. Procedural variants `palms`, `grass`, `archway`, `skyline`, `arches`, `birds`, `rain`, `snow`, and `embers` now render their own geometry instead of generic fallbacks. Features the SVG backend approximates are announced as `[SVG NOTE]` lines.
+- **In-process SVG rasterization:** `--backend resvg`/`auto` now prefers CairoSVG (optional dependency) over one `resvg` subprocess per frame.
+- **Working `pip install .`:** functional `pyproject.toml` with build system, module discovery, `layercut-render` / `layercut-validate` / `layercut-srt` console commands, and the palette reference installed alongside.
+- **Implemented `enter: pop`** (scale + fade) for UI layers, `enter`/`exit` animations for `image_layer`, and `anchor`/`scale`/`haze` handling for PNG-sprite `actor_layer`s.
+
+### Fixed
+- **Agent Skill installation:** all `SKILL.md` commands are now relative to the skill folder, and the skill ships its own `requirements.txt`.
+- **Multiprocessing on macOS/Windows:** every script bootstraps `sys.path` from its own file location, so `spawn` workers can import sibling modules.
+- **FFmpeg pipe deadlock & crash:** stderr is drained concurrently while frames are written, and `BrokenPipeError` (e.g. `--audio-fit shortest` with short audio) is handled gracefully.
+- **Silent backend fallback:** sequential fallback rendering now honours the requested backend instead of silently switching to Pillow.
+- **YAML round-trip safety:** the stdlib dumper quotes strings that would re-parse as another type (leading `-`, numeric strings, `~`, reserved words, surrounding whitespace/quotes); the stdlib parser aligns YAML 1.1 booleans with PyYAML, accepts tight inline maps (`{a: 1}`), and errors on unparsed trailing content.
+- **SRT conversion sync:** numeric-only captions are preserved, intro silence before the first cue is represented, and the 1.2s minimum-duration clamp that drifted scenes from the narration timeline is removed.
+- **Validator robustness:** malformed types (non-numeric dimensions/durations/camera values, non-mapping scenes/layers) produce validation errors instead of crashes; `actor_layer`/`image_layer` timing windows are validated.
+- **Spec alignment:** landscape safe-zone is 5% everywhere (engine, validator, docs); camera pan warning threshold is ±0.15 and zoom range is [0.85, 1.45] in validator and schema alike; `title_card`/`lower_third`/`stat_callout` report real text overflow, and `lower_third` measurement accounts for the accent bar width.
+- **Continuous parallax:** the overscan plate is sized from the storyboard's pan/depth/zoom ranges, so high-depth layers no longer freeze mid-scene at the viewport clamp.
+- **Font resolution:** corrected the macOS Georgia path (Supplemental folder), removed a non-standard container font path, and raised the Pillow floor to >=10.1.0 (required for sized `load_default()` fallback).
+
+### Changed
+- **License:** LayerCut DSL is now distributed under the LayerCut DSL Commercial License (see `LICENSE`). Rendered outputs remain fully yours; redistribution of the software itself is not permitted.
+
 ## [1.0.2] - 2026-12-04
 
 ### Documentation

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-render_layercut.py (v1.0.2): Bounded-memory multi-core CLI renderer for LayerCut DSL.
+render_layercut.py (v1.1.0): Bounded-memory multi-core CLI renderer for LayerCut DSL.
 Supports:
 - Dual backends: `--backend pillow` (fast tight-bbox raster, default) or `--backend resvg`
   (compiles YAML -> SVG via svg_compiler.py and rasterizes via `resvg`), or `--backend auto`.
@@ -22,13 +22,22 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 from PIL import Image
 
+# Bootstrap: sibling modules must be importable even when this file is
+# imported (not run as a script) or re-imported by a multiprocessing
+# `spawn` worker (default on macOS/Windows), where the caller's runtime
+# sys.path mutations are not inherited.
+_SCRIPTS_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPTS_DIR)
+
 from dsl_parser import load_dsl_file
 from layercut_engine import LayerCutRenderer
-from svg_compiler import LayerCutSVGCompiler
+from svg_compiler import LayerCutSVGCompiler, svg_feature_warnings
 from validate_dsl import validate_dsl
 
 _WORKER_RENDERER: LayerCutRenderer | None = None
@@ -37,11 +46,41 @@ _WORKER_BACKEND: str = "pillow"
 _WORKER_SAFEZONE: bool = False
 
 
+_CAIROSVG_MODULE = None
+_CAIROSVG_CHECKED = False
+
+
+def _get_cairosvg():
+    """Return the optional in-process CairoSVG module, or None when absent."""
+    global _CAIROSVG_MODULE, _CAIROSVG_CHECKED
+    if not _CAIROSVG_CHECKED:
+        _CAIROSVG_CHECKED = True
+        try:
+            import cairosvg  # type: ignore
+            _CAIROSVG_MODULE = cairosvg
+        except Exception:
+            _CAIROSVG_MODULE = None
+    return _CAIROSVG_MODULE
+
+
 def rasterize_svg_via_resvg(svg_text: str, width: int, height: int) -> Image.Image:
-    """Rasterize an SVG string using the external `resvg` binary into an RGB PIL Image."""
+    """
+    Rasterize an SVG string into an RGB PIL Image.
+
+    Prefers the in-process CairoSVG renderer when installed (no subprocess
+    or temp files per frame); otherwise falls back to the external `resvg`
+    binary, which costs one subprocess per frame.
+    """
+    cairosvg = _get_cairosvg()
+    if cairosvg is not None:
+        png_bytes = cairosvg.svg2png(bytestring=svg_text.encode("utf-8"),
+                                     output_width=width, output_height=height)
+        with Image.open(io.BytesIO(png_bytes)) as im:
+            return im.convert("RGB")
     resvg = shutil.which("resvg")
     if not resvg:
-        raise RuntimeError("`resvg` binary not found on PATH. Install resvg or use `--backend pillow`.")
+        raise RuntimeError("`resvg` binary not found on PATH and CairoSVG is not installed. "
+                           "Install CairoSVG (`pip install cairosvg`), install resvg, or use `--backend pillow`.")
     with tempfile.TemporaryDirectory() as td:
         in_svg = Path(td) / "frame.svg"
         out_png = Path(td) / "frame.png"
@@ -59,7 +98,7 @@ def _init_worker(storyboard: dict, storyboard_dir_str: str, proxy_scale: float, 
     _WORKER_BACKEND = backend
     _WORKER_SAFEZONE = show_safezone
     _WORKER_RENDERER = LayerCutRenderer(storyboard, storyboard_dir=Path(storyboard_dir_str), proxy_scale=proxy_scale)
-    _WORKER_SVG = LayerCutSVGCompiler(storyboard, proxy_scale=proxy_scale) if backend == "resvg" else None
+    _WORKER_SVG = LayerCutSVGCompiler(storyboard, proxy_scale=proxy_scale, storyboard_dir=Path(storyboard_dir_str)) if backend == "resvg" else None
 
 
 def _render_chunk_bytes(frame_indices: list[int]) -> list[tuple[int, bytes]]:
@@ -110,15 +149,20 @@ def build_scene_aligned_chunks(renderer: LayerCutRenderer, workers: int, max_chu
     return chunks
 
 
+def _svg_rasterizer_available() -> bool:
+    return _get_cairosvg() is not None or shutil.which("resvg") is not None
+
+
 def resolve_backend(requested: str) -> str:
     if requested == "pillow":
         return "pillow"
     if requested == "resvg":
-        if not shutil.which("resvg"):
-            raise RuntimeError("`--backend resvg` requested, but `resvg` binary was not found on PATH.")
+        if not _svg_rasterizer_available():
+            raise RuntimeError("`--backend resvg` requested, but neither CairoSVG nor the `resvg` binary is available. "
+                               "Install one of them (`pip install cairosvg` or the resvg binary), or use `--backend pillow`.")
         return "resvg"
-    # auto: prefer resvg when available, otherwise fast Pillow engine
-    return "resvg" if shutil.which("resvg") else "pillow"
+    # auto: prefer the SVG backend when a rasterizer is available, otherwise Pillow
+    return "resvg" if _svg_rasterizer_available() else "pillow"
 
 
 def iter_rendered_frames_bytes(
@@ -132,23 +176,31 @@ def iter_rendered_frames_bytes(
 ):
     """Yield (frame_idx, rgb24_bytes) in strict frame order with scene-aligned low-RAM chunking."""
     total = renderer.total_frames
+    svg_comp = LayerCutSVGCompiler(storyboard, proxy_scale=proxy_scale, storyboard_dir=storyboard_dir) if backend == "resvg" else None
+
+    def render_one(i: int) -> bytes:
+        # Single frame-rendering path shared by every branch below, so the
+        # requested backend is honoured identically regardless of chunking.
+        if backend == "resvg" and svg_comp is not None:
+            img = rasterize_svg_via_resvg(svg_comp.compile_frame_svg(i), renderer.width, renderer.height)
+            if show_safezone:
+                renderer._draw_safezone_overlay(img)
+        else:
+            img = renderer.render_frame(i, show_safezone=show_safezone)
+        return img.tobytes()
+
     if workers <= 1 or total < 16:
-        svg_comp = LayerCutSVGCompiler(storyboard, proxy_scale=proxy_scale) if backend == "resvg" else None
         for i in range(total):
-            if backend == "resvg" and svg_comp is not None:
-                img = rasterize_svg_via_resvg(svg_comp.compile_frame_svg(i), renderer.width, renderer.height)
-                if show_safezone:
-                    renderer._draw_safezone_overlay(img)
-            else:
-                img = renderer.render_frame(i, show_safezone=show_safezone)
-            yield i, img.tobytes()
+            yield i, render_one(i)
         return
 
     chunks = build_scene_aligned_chunks(renderer, workers=workers)
     n_workers = min(workers, len(chunks))
     if n_workers <= 1:
+        # Single scene-aligned chunk: fall back to sequential rendering but
+        # keep the requested backend (previously this silently used Pillow).
         for i in range(total):
-            yield i, renderer.render_frame(i, show_safezone=show_safezone).tobytes()
+            yield i, render_one(i)
         return
 
     max_in_flight = n_workers
@@ -190,12 +242,14 @@ def run_doctor() -> dict:
 
     ffmpeg = shutil.which("ffmpeg")
     resvg = shutil.which("resvg")
+    cairosvg_mod = _get_cairosvg()
     return {
-        "version": "1.0.2",
+        "version": "1.1.0",
         "python": sys.version.split()[0],
         "cpu_cores": os.cpu_count() or 1,
         "yaml_parser": yaml_backend,
         "pillow": pil_ver or "missing (required: `pip install Pillow`)",
+        "cairosvg": "installed (in-process SVG rasterization)" if cairosvg_mod is not None else "missing (optional: `pip install cairosvg` for fast in-process `--backend resvg`)",
         "resvg": resvg or "missing (optional: install resvg for `--backend resvg` SVG rasterization; `--export-svg` and `--backend pillow` work without it)",
         "ffmpeg": ffmpeg or "missing (optional: required for .mp4 export; .svg, .gif, and .png work without FFmpeg)",
         "ready_for_svg_gif_png": pil_ver is not None,
@@ -335,7 +389,7 @@ def main():
     svg_target = args.export_svg or (args.out if args.out and Path(args.out).suffix.lower() == ".svg" else None)
     if svg_target:
         svg_p = Path(svg_target)
-        comp = LayerCutSVGCompiler(storyboard, proxy_scale=args.proxy)
+        comp = LayerCutSVGCompiler(storyboard, proxy_scale=args.proxy, storyboard_dir=sb_path.parent)
         if args.frame is not None or svg_p.suffix.lower() == ".svg":
             ts = args.frame if args.frame is not None else min(1.0, comp.total_duration * 0.5)
             fidx = max(0, min(comp.total_frames - 1, int(round(ts * comp.fps))))
@@ -347,10 +401,17 @@ def main():
             for i in range(comp.total_frames):
                 (svg_p / f"frame_{i:05d}.svg").write_text(comp.compile_frame_svg(i), encoding="utf-8")
             print(f"Compiled {comp.total_frames} SVG frames -> {svg_p}/ ({comp.width}x{comp.height}) in {time.time() - t0:.2f}s")
+        for note in svg_feature_warnings(storyboard) + comp.warnings:
+            print(f" - [SVG NOTE] {note}")
         if not args.out or Path(args.out).suffix.lower() == ".svg":
             return
 
     backend = resolve_backend(args.backend)
+    if args.backend == "auto":
+        print(f"Backend 'auto' resolved to '{backend}'" + (" (SVG rasterization; see SVG backend notes in SKILL.md)." if backend == "resvg" else "."))
+    if backend == "resvg":
+        for note in svg_feature_warnings(storyboard):
+            print(f" - [SVG NOTE] {note}")
     renderer = LayerCutRenderer(storyboard, storyboard_dir=sb_path.parent, proxy_scale=args.proxy)
     out_path = Path(args.out)
     workers = max(1, int(args.workers))
@@ -366,7 +427,7 @@ def main():
         ts = args.frame if args.frame is not None else min(1.0, renderer.total_duration * 0.5)
         fidx = max(0, min(renderer.total_frames - 1, int(round(ts * renderer.fps))))
         if backend == "resvg":
-            svg_txt = LayerCutSVGCompiler(storyboard, proxy_scale=args.proxy).compile_frame_svg(fidx)
+            svg_txt = LayerCutSVGCompiler(storyboard, proxy_scale=args.proxy, storyboard_dir=sb_path.parent).compile_frame_svg(fidx)
             img = rasterize_svg_via_resvg(svg_txt, renderer.width, renderer.height)
             if args.show_safezone:
                 renderer._draw_safezone_overlay(img)
@@ -407,16 +468,43 @@ def main():
         )
         proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
         assert proc.stdin is not None
+        # Drain stderr concurrently: reading it only after all frames are
+        # written deadlocks once FFmpeg fills the stderr pipe buffer.
+        stderr_chunks: list[bytes] = []
+
+        def _drain_stderr():
+            try:
+                data = proc.stderr.read() if proc.stderr else b""
+                if data:
+                    stderr_chunks.append(data)
+            except Exception:
+                pass
+
+        drain_thread = threading.Thread(target=_drain_stderr, daemon=True)
+        drain_thread.start()
+        broken_pipe = False
         try:
             for _, raw in iter_rendered_frames_bytes(storyboard, sb_path.parent, args.proxy, args.show_safezone, workers, renderer, backend=backend):
-                proc.stdin.write(raw)
+                try:
+                    proc.stdin.write(raw)
+                except BrokenPipeError:
+                    # FFmpeg exited early (e.g. --audio-fit shortest with a
+                    # short audio track); stop feeding it instead of crashing.
+                    broken_pipe = True
+                    break
         finally:
-            proc.stdin.close()
-        stderr_out = proc.stderr.read().decode("utf-8", errors="ignore") if proc.stderr else ""
+            try:
+                proc.stdin.close()
+            except BrokenPipeError:
+                broken_pipe = True
         ret = proc.wait()
+        drain_thread.join(timeout=10)
+        stderr_out = b"".join(stderr_chunks).decode("utf-8", errors="ignore")
         if ret != 0:
             print(f"FFmpeg failed (exit {ret}):\n{stderr_out[-800:]}", file=sys.stderr)
             sys.exit(ret)
+        if broken_pipe:
+            print("Note: FFmpeg closed its input early (audio shorter than video with --audio-fit shortest); output was finalized by FFmpeg.")
         print(f"Rendered MP4 ({renderer.total_frames} frames @ {renderer.fps}fps, {renderer.width}x{renderer.height}, "
               f"backend={backend}, workers={workers}) -> {out_path} in {time.time() - t0:.2f}s")
         return

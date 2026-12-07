@@ -1,9 +1,35 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
 [project]
 name = "layercut-dsl"
-version = "1.0.2"
+version = "1.1.0"
 description = "Zero-browser 2.5D flat cinematic illustration & parallax video engine driven by concise YAML/JSON DSL."
 readme = "README.md"
-license = { text = "MIT" }
+license = { text = "Proprietary" }
 requires-python = ">=3.10"
-dependencies = ["Pillow>=10.0.0"]
+dependencies = ["Pillow>=10.1.0"]
 keywords = ["agent-skills", "video-generation", "parallax", "2.5d", "flat-illustration", "dsl", "yaml", "reels", "shorts", "ffmpeg"]
+
+[project.optional-dependencies]
+yaml = ["PyYAML>=6.0"]
+svg = ["CairoSVG>=2.7"]
+
+[project.scripts]
+layercut-render = "render_layercut:main"
+layercut-validate = "validate_dsl:main"
+layercut-srt = "srt_to_dsl:main"
+
+# The engine modules live in the Agent Skill's scripts/ folder; install them
+# as top-level modules so the console scripts above can import them, and ship
+# the palette reference next to the installation prefix (located at runtime
+# by layercut_engine's palette search path).
+[tool.setuptools]
+py-modules = ["dsl_parser", "layercut_engine", "svg_compiler", "validate_dsl", "render_layercut", "srt_to_dsl"]
+
+[tool.setuptools.package-dir]
+"" = "skills/layercut-dsl/scripts"
+
+[tool.setuptools.data-files]
+"layercut_dsl" = ["skills/layercut-dsl/references/palettes.json"]

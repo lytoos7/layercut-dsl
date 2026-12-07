@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-layercut_engine.py (v1.0.2): High-speed zero-browser 2.5D flat cinematic
+layercut_engine.py (v1.1.0): High-speed zero-browser 2.5D flat cinematic
 illustration & parallax rendering engine built on Python 3.10+ and Pillow.
 
 Performance architecture (v1.0.1):
@@ -15,15 +15,31 @@ Performance architecture (v1.0.1):
 import json
 import math
 import random
+import sys
 from pathlib import Path
 from typing import Any
 
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
 
-PALETTES_PATH = Path(__file__).resolve().parent.parent / "references" / "palettes.json"
+
+def _resolve_palettes_path() -> Path:
+    """Locate palettes.json in the repo/skill layout or a pip installation."""
+    here = Path(__file__).resolve().parent
+    candidates = [
+        here.parent / "references" / "palettes.json",   # repo / Agent Skill layout
+        here / "palettes.json",                          # bundled next to the module
+        Path(sys.prefix) / "layercut_dsl" / "palettes.json",  # pip data-files layout
+    ]
+    for cand in candidates:
+        if cand.exists():
+            return cand
+    return candidates[0]
+
+
+PALETTES_PATH = _resolve_palettes_path()
 
 SAFEZONE_9_16 = {"x1": 0.056, "y1": 0.145, "x2": 0.815, "y2": 0.720}
-SAFEZONE_LANDSCAPE = {"x1": 0.03, "y1": 0.03, "x2": 0.97, "y2": 0.97}
+SAFEZONE_LANDSCAPE = {"x1": 0.05, "y1": 0.05, "x2": 0.95, "y2": 0.95}
 
 WORLD_LAYERS = {
     "sky_gradient",
@@ -54,6 +70,12 @@ SUPPORTED_VARIANTS = {
     "particles": {"dust", "embers", "stars", "snow", "rain", "birds"},
 }
 
+DEFAULT_DEPTH = {
+    "sky_gradient": 0.0, "celestial": 0.08, "mountains": 0.28,
+    "ocean": 0.50, "architecture": 0.62, "actor_layer": 0.88,
+    "image_layer": 0.80, "foreground_frame": 1.22, "particles": 0.95,
+}
+
 DEFAULT_ANCHOR = {
     "title_card": "center",
     "lower_third": "top-left",
@@ -68,8 +90,8 @@ FONT_CANDIDATES = {
         "/usr/share/fonts/opentype/urw-base35/NimbusSans-Bold.otf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
         "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
-        "/usr/share/fonts/GoogleSans-Regular.ttf",
         "/System/Library/Fonts/Helvetica.ttc",
+        "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
         "C:/Windows/Fonts/arialbd.ttf",
         "C:/Windows/Fonts/segoeuib.ttf",
     ],
@@ -78,7 +100,8 @@ FONT_CANDIDATES = {
         "/usr/share/fonts/opentype/urw-base35/C059-Bold.otf",
         "/usr/share/fonts/opentype/urw-base35/NimbusRoman-Bold.otf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf",
-        "/System/Library/Fonts/Georgia Bold.ttf",
+        "/System/Library/Fonts/Supplemental/Georgia Bold.ttf",
+        "/System/Library/Fonts/Supplemental/Georgia.ttf",
         "C:/Windows/Fonts/georgiab.ttf",
     ],
     "mono_bold": [
@@ -226,6 +249,7 @@ def measure_ui_layer_layout(layer: dict[str, Any], width: int, height: int) -> d
                 t_font, t_lines, eff_t_size = tf, tl, cand
                 if len(tl) <= 3:
                     break
+        title_overflows = len(t_lines) > 3
 
         k_size = max(12, int(round(eff_t_size * 0.36)))
         k_font = get_font("mono_bold", k_size, f_path)
@@ -271,7 +295,7 @@ def measure_ui_layer_layout(layer: dict[str, Any], width: int, height: int) -> d
             "k_font": k_font, "t_font": t_font, "s_font": s_font,
             "t_lines": t_lines, "s_lines": s_lines, "t_lh": t_lh, "s_lh": s_lh,
             "eff_font_px": eff_t_size, "base_font_px": base_t_size,
-            "overflows": False,
+            "overflows": title_overflows or box_w > width or box_h > height,
         }
 
     if ltype == "lower_third":
@@ -282,24 +306,33 @@ def measure_ui_layer_layout(layer: dict[str, Any], width: int, height: int) -> d
                                        float(layer.get("y", 0.58 if height > width else 0.76)) * height,
                                        box_w, box_h, anchor)
         title_str = str(layer.get("title", "")).strip()
+        sub_str = str(layer.get("subtitle", "")).strip()
         base_t = max(14, int(round(float(layer.get("font_size", 0.024 if height > width else 0.036)) * height)))
         eff_t = base_t
         f_path = layer.get("font_path")
         pad_in = max(14, int(round(24 * scale)))
+        # Text starts after the accent bar (see _get_ui_patch), so the bar
+        # width must be subtracted from the available text width here too.
+        bar_w = max(6, int(round(10 * scale)))
+        text_x0 = bar_w + pad_in * 0.85
+        avail_w = box_w - text_x0 - pad_in
         t_font = get_font("sans_bold", eff_t, f_path)
         if auto_fit and title_str:
-            while eff_t > 12 and (dummy.textbbox((0, 0), title_str, font=t_font)[2] > box_w - pad_in * 2):
+            while eff_t > 12 and (dummy.textbbox((0, 0), title_str, font=t_font)[2] > avail_w):
                 eff_t -= 2
                 t_font = get_font("sans_bold", eff_t, f_path)
         s_size = max(12, int(round(eff_t * 0.68)))
         s_font = get_font("mono_bold", s_size, f_path)
+        lt_overflows = bool(title_str) and dummy.textbbox((0, 0), title_str, font=t_font)[2] > avail_w
+        if sub_str and dummy.textbbox((0, 0), sub_str.upper(), font=s_font)[2] > avail_w:
+            lt_overflows = True
         return {
             "x1": (cx - box_w / 2.0) / width, "y1": (cy - box_h / 2.0) / height,
             "x2": (cx + box_w / 2.0) / width, "y2": (cy + box_h / 2.0) / height,
             "cx": cx, "cy": cy, "box_w": box_w, "box_h": box_h,
             "t_font": t_font, "s_font": s_font, "pad_in": pad_in,
             "eff_font_px": eff_t, "base_font_px": base_t,
-            "overflows": False,
+            "overflows": lt_overflows,
         }
 
     if ltype == "stat_callout":
@@ -326,7 +359,7 @@ def measure_ui_layer_layout(layer: dict[str, Any], width: int, height: int) -> d
             "cx": cx, "cy": cy, "box_w": box_w, "box_h": box_h,
             "v_font": v_font, "l_font": l_font, "pad_y": pad_y,
             "eff_font_px": base_v, "base_font_px": base_v,
-            "overflows": False,
+            "overflows": box_w > width or box_h > height,
         }
 
     # caption_bar
@@ -545,7 +578,7 @@ def render_architecture_plate(
         d.arc([cx - sr, cur_y - sr * 1.4, cx + sr, cur_y + sr * 0.3], 200, 340, fill=rim_col, width=max(2, int(4 * sc)))
         d.polygon([(cx - 18 * sc, cur_y - sr * 1.3), (cx, cur_y - sr * 3.0), (cx + 18 * sc, cur_y - sr * 1.3)], fill=col)
 
-        # Tiered hillside terraces below base_y (eliminates empty flat brown bottom!)
+        # Tiered hillside terraces below base_y
         for si in range(4):
             sy = base_y + si * 78 * sc
             tc = blend_rgb(base_rgb, near_rgb, 0.22 * (si + 1)) + (255,)
@@ -732,12 +765,13 @@ class LayerCutRenderer:
         self.vignette_strength = max(0.0, min(0.85, float(storyboard.get("vignette", 0.30))))
         self.letterbox = bool(storyboard.get("letterbox", False))
 
+        self.scenes = storyboard.get("scenes", [])
+        self.OVERSCAN = self._compute_overscan(self.scenes)
         self.plate_w = int(round(self.width * self.OVERSCAN))
         self.plate_h = int(round(self.height * self.OVERSCAN))
         self.pad_x = (self.plate_w - self.width) // 2
         self.pad_y = (self.plate_h - self.height) // 2
 
-        self.scenes = storyboard.get("scenes", [])
         self.scene_timings: list[tuple[float, float, dict[str, Any]]] = []
         cursor = 0.0
         for sc in self.scenes:
@@ -755,6 +789,52 @@ class LayerCutRenderer:
         self._last_cached_scene: int = -1
         self._vignette_mask: Image.Image | None = None
         self._vignette_dark: Image.Image | None = None
+
+    @staticmethod
+    def _compute_overscan(scenes: list) -> float:
+        """
+        Size the overscan plate so the parallax viewport clamp in
+        _composite_parallax_plate is never reached mid-scene: the plate
+        margin must cover the largest camera offset (pan x depth, in canvas
+        fractions) plus the crop growth of the strongest zoom-out. With a
+        fixed 1.32 overscan, valid high-depth/pan combinations hit the clamp
+        and layer motion froze abruptly; sizing the plate to the storyboard
+        keeps the motion continuous.
+        """
+        worst = 0.0
+        for sc in scenes if isinstance(scenes, list) else []:
+            if not isinstance(sc, dict):
+                continue
+            cam = sc.get("camera") or {}
+            if not isinstance(cam, dict):
+                cam = {}
+            pan = 0.0
+            for key in ("pan_x", "pan_y"):
+                rng = cam.get(key)
+                if isinstance(rng, (list, tuple)):
+                    for v in rng:
+                        if isinstance(v, (int, float)):
+                            pan = max(pan, abs(float(v)))
+            zoom_min = 1.0
+            zrng = cam.get("zoom")
+            if isinstance(zrng, (list, tuple)):
+                for v in zrng:
+                    if isinstance(v, (int, float)):
+                        zoom_min = min(zoom_min, float(v))
+            for layer in sc.get("layers", []) if isinstance(sc.get("layers", []), list) else []:
+                if not isinstance(layer, dict):
+                    continue
+                ltype = layer.get("type", "")
+                try:
+                    depth = float(layer.get("depth", DEFAULT_DEPTH.get(ltype, 0.50)))
+                except (TypeError, ValueError):
+                    depth = DEFAULT_DEPTH.get(ltype, 0.50)
+                offset = pan * depth
+                if zoom_min < 1.0:
+                    layer_zoom_min = max(0.5, 1.0 + (zoom_min - 1.0) * (0.30 + 0.70 * depth))
+                    offset += (1.0 / layer_zoom_min - 1.0) / 2.0
+                worst = max(worst, offset)
+        return max(1.32, min(2.60, 1.0 + 2.0 * worst + 0.04))
 
     def _evict_old_scene_caches(self, active_idx: int):
         if self._last_cached_scene == active_idx:
@@ -989,16 +1069,36 @@ class LayerCutRenderer:
             sprite_img = self._load_sprite(str(src))
 
         if sprite_img is not None:
-            tw = max(12, int(round(float(layer.get("w", 0.22)) * self.width * layer_zoom)))
+            # Sprite size: `w` (canvas-width ratio) x `scale` x camera zoom.
+            tw = max(12, int(round(float(layer.get("w", 0.22)) * float(layer.get("scale", 1.0)) * self.width * layer_zoom)))
             th = max(12, int(round(sprite_img.height * (tw / max(1, sprite_img.width)))))
             sp = sprite_img.resize((tw, th), Image.Resampling.BILINEAR)
             if facing < 0:
                 sp = sp.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
-            canvas_rgb.paste(sp, (int(round(cx - tw / 2)), int(round(cy - th))), sp)
+            haze = float(layer.get("haze", 0.0))
+            if haze > 0.0:
+                fog = hex_to_rgb("haze_color", palette)
+                fog_img = Image.new("RGBA", sp.size, (fog[0], fog[1], fog[2], int(255 * min(0.65, haze))))
+                fog_img.putalpha(ImageChops.multiply(fog_img.split()[3], sp.split()[3]))
+                sp = Image.alpha_composite(sp, fog_img)
+            anchor = layer.get("anchor", DEFAULT_ANCHOR["actor_layer"])
+            if anchor == "top-left":
+                # (x, y) is the sprite's top-left corner
+                paste_x, paste_y = int(round(cx)), int(round(cy))
+            else:
+                # "center": (x, y) is the ground point at the sprite's
+                # horizontal centre (feet on the ground line)
+                paste_x, paste_y = int(round(cx - tw / 2)), int(round(cy - th))
+            canvas_rgb.paste(sp, (paste_x, paste_y), sp)
             return
 
         # Built-in procedural flat-cinematic silhouette actor drawn directly via RGBA draw on RGB canvas
         variant = layer.get("variant", "traveler")
+        if layer.get("anchor", DEFAULT_ANCHOR["actor_layer"]) == "top-left":
+            # (x, y) refers to the top-left of the figure's bounding box
+            # (figure is ~48 units wide and ~134 units tall at scale 1.0)
+            cx += 24 * asc
+            cy += 134 * asc
         haze = float(layer.get("haze", 0.0))
         fill = with_haze(layer.get("color", "near_layer"), palette, haze=haze, alpha=255)
         acc = with_haze(layer.get("accent_color", "accent"), palette, haze=haze * 0.5, alpha=235)
@@ -1127,13 +1227,14 @@ class LayerCutRenderer:
                 alpha = int(75 + 65 * math.sin(local_t * 1.6 + phase))
                 d.ellipse([px - sz, py - sz, px + sz, py + sz], fill=(rgb[0], rgb[1], rgb[2], alpha))
 
-    def _compute_ui_motion(self, layer: dict[str, Any], local_t: float, scene_dur: float) -> tuple[float, float, float]:
+    def _compute_ui_motion(self, layer: dict[str, Any], local_t: float, scene_dur: float) -> tuple[float, float, float, float]:
+        """Return (dx_px, dy_px, opacity, scale) for a UI layer at local_t."""
         start = float(layer.get("start", 0.0))
         end = float(layer["end"]) if layer.get("end") is not None else scene_dur
         if local_t < start or local_t > end:
-            return (0.0, 0.0, 0.0)
+            return (0.0, 0.0, 0.0, 1.0)
 
-        dx, dy, op = 0.0, 0.0, 1.0
+        dx, dy, op, scale_v = 0.0, 0.0, 1.0, 1.0
         enter = layer.get("enter", "slide_up")
         edur = max(0.05, float(layer.get("enter_duration", 0.40)))
         if enter != "none" and local_t < start + edur:
@@ -1145,6 +1246,9 @@ class LayerCutRenderer:
                 dx += (1.0 - p) * 65 * self.scale
             elif enter == "slide_right":
                 dx -= (1.0 - p) * 65 * self.scale
+            elif enter == "pop":
+                # Pop: grow from 55% to full size while fading in
+                scale_v = 0.55 + 0.45 * p
 
         exit_m = layer.get("exit", "none")
         xdur = max(0.05, float(layer.get("exit_duration", 0.30)))
@@ -1158,7 +1262,47 @@ class LayerCutRenderer:
             elif exit_m == "slide_right":
                 dx += q * 65 * self.scale
 
-        return (dx, dy, max(0.0, min(1.0, op)))
+        return (dx, dy, max(0.0, min(1.0, op)), scale_v)
+
+    def _compute_world_motion(self, layer: dict[str, Any], local_t: float, scene_dur: float) -> tuple[float, float, float, float]:
+        """
+        Return (dx_px, dy_px, opacity, scale) for a world layer's enter/exit
+        window (used by image_layer). No animation unless the layer declares
+        `enter`/`exit`; `start`/`end` bound the visible window.
+        """
+        start = float(layer.get("start", 0.0))
+        end = float(layer["end"]) if layer.get("end") is not None else scene_dur
+        if local_t < start or local_t > end:
+            return (0.0, 0.0, 0.0, 1.0)
+
+        dx, dy, op, scale_v = 0.0, 0.0, 1.0, 1.0
+        enter = layer.get("enter", "none")
+        edur = max(0.05, float(layer.get("enter_duration", 0.40)))
+        if enter != "none" and local_t < start + edur:
+            p = apply_easing((local_t - start) / edur, "ease_out")
+            op *= p
+            if enter == "slide_up":
+                dy += (1.0 - p) * 42 * self.scale
+            elif enter == "slide_left":
+                dx += (1.0 - p) * 65 * self.scale
+            elif enter == "slide_right":
+                dx -= (1.0 - p) * 65 * self.scale
+            elif enter == "pop":
+                scale_v = 0.55 + 0.45 * p
+
+        exit_m = layer.get("exit", "none")
+        xdur = max(0.05, float(layer.get("exit_duration", 0.30)))
+        if exit_m != "none" and local_t > end - xdur:
+            q = apply_easing((local_t - (end - xdur)) / xdur, "ease_in")
+            op *= (1.0 - q)
+            if exit_m == "slide_down":
+                dy += q * 38 * self.scale
+            elif exit_m == "slide_left":
+                dx -= q * 65 * self.scale
+            elif exit_m == "slide_right":
+                dx += q * 65 * self.scale
+
+        return (dx, dy, max(0.0, min(1.0, op)), scale_v)
 
     def _get_ui_patch(self, scene_idx: int, layer_idx: int, layer: dict[str, Any], palette: dict[str, Any]) -> tuple[Image.Image, dict[str, Any]]:
         """Render & cache a tight RGBA patch for a UI layer once per scene."""
@@ -1244,13 +1388,17 @@ class LayerCutRenderer:
         return patch, lay
 
     def _draw_ui_layer(self, canvas_rgb: Image.Image, scene_idx: int, layer_idx: int, layer: dict[str, Any], palette: dict[str, Any], local_t: float, scene_dur: float):
-        dx, dy, op = self._compute_ui_motion(layer, local_t, scene_dur)
+        dx, dy, op, scale_v = self._compute_ui_motion(layer, local_t, scene_dur)
         if op <= 0.02:
             return
 
         patch, lay = self._get_ui_patch(scene_idx, layer_idx, layer, palette)
-        x0 = int(round(lay["cx"] - lay["box_w"] / 2.0 + dx))
-        y0 = int(round(lay["cy"] - lay["box_h"] / 2.0 + dy))
+        if abs(scale_v - 1.0) > 0.001:
+            nw = max(4, int(round(patch.width * scale_v)))
+            nh = max(4, int(round(patch.height * scale_v)))
+            patch = patch.resize((nw, nh), Image.Resampling.BILINEAR)
+        x0 = int(round(lay["cx"] - patch.width / 2.0 + dx))
+        y0 = int(round(lay["cy"] - patch.height / 2.0 + dy))
 
         if op >= 0.995:
             canvas_rgb.paste(patch, (x0, y0), patch)
@@ -1293,14 +1441,32 @@ class LayerCutRenderer:
 
             plate_entry = self._get_world_plate_bbox(scene_idx, li, layer, palette)
             if plate_entry is not None:
-                default_depth = {
-                    "celestial": 0.08, "mountains": 0.28, "ocean": 0.50,
-                    "architecture": 0.62, "image_layer": 0.80, "foreground_frame": 1.22,
-                }.get(ltype, 0.50)
-                depth = float(layer.get("depth", default_depth))
+                depth = float(layer.get("depth", DEFAULT_DEPTH.get(ltype, 0.50)))
                 bob_px = 0.0
                 if ltype == "architecture" and (layer.get("variant") == "ships" or layer.get("bob")):
                     bob_px = math.sin(local_t * 2.2 + li) * (6.0 * self.scale)
+                if ltype == "image_layer":
+                    # image_layer honours start/end + enter/exit animations
+                    m_dx, m_dy, m_op, m_scale = self._compute_world_motion(layer, local_t, dur)
+                    if m_op <= 0.02:
+                        continue
+                    if m_op < 0.995 or abs(m_scale - 1.0) > 0.001 or m_dx or m_dy:
+                        img0, ex0, ey0 = plate_entry
+                        img1 = img0
+                        if abs(m_scale - 1.0) > 0.001:
+                            nw = max(4, int(round(img0.width * m_scale)))
+                            nh = max(4, int(round(img0.height * m_scale)))
+                            img1 = img0.resize((nw, nh), Image.Resampling.BILINEAR)
+                            ex0 = int(round(ex0 + img0.width / 2.0 - nw / 2.0))
+                            ey0 = int(round(ey0 + img0.height / 2.0 - nh / 2.0))
+                        if m_op < 0.995:
+                            if img1 is img0:
+                                img1 = img0.copy()
+                            if img1.mode != "RGBA":
+                                img1 = img1.convert("RGBA")
+                            img1.putalpha(img1.split()[3].point(lambda a: int(a * m_op)))
+                        lz = max(0.75, 1.0 + (cam_zoom - 1.0) * (0.30 + 0.70 * depth))
+                        plate_entry = (img1, int(round(ex0 + m_dx / lz)), int(round(ey0 + m_dy / lz)))
                 self._composite_parallax_plate(canvas, plate_entry, cam_x, cam_y, cam_zoom, depth, extra_dy_px=bob_px)
                 if ltype == "ocean":
                     self._draw_ocean_shimmer(canvas, layer, palette, cam_x, cam_y, local_t, self.seed + scene_idx * 313 + li)

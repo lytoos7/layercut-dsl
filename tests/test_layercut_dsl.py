@@ -202,7 +202,8 @@ class TestSVGCompilerAndResvgBackend(unittest.TestCase):
             ET.fromstring(out_svg.read_text(encoding="utf-8"))
 
     def test_backend_resolution_fallback_and_resvg_error(self):
-        with mock.patch.object(cli.shutil, "which", return_value=None):
+        with mock.patch.object(cli.shutil, "which", return_value=None), \
+                mock.patch.object(cli, "_get_cairosvg", return_value=None):
             self.assertEqual(cli.resolve_backend("auto"), "pillow")
             with self.assertRaises(RuntimeError):
                 cli.resolve_backend("resvg")
@@ -324,6 +325,134 @@ class TestEngineParallaxActorAndCLI(unittest.TestCase):
             )
             self.assertTrue(wav_p.exists())
             self.assertGreater(wav_p.stat().st_size, 100_000)
+
+
+class TestAuditRegressionFixes(unittest.TestCase):
+    def test_yaml_dumper_quotes_unsafe_strings_roundtrip(self):
+        orig = {
+            "dash": "- Selamat datang",
+            "numeric": "1453",
+            "tilde": "~",
+            "reserved": "on",
+            "padded": " trailing ",
+            "quoted": "'single'",
+            "plain": "Jalur Rempah",
+        }
+        reparsed = parser.parse_yaml_stdlib(parser.dump_yaml_stdlib(orig))
+        self.assertEqual(reparsed, orig)
+
+    def test_stdlib_parser_yaml11_booleans_and_tight_inline_map(self):
+        data = parser.parse_yaml_stdlib("a: yes\nb: off\nc: {x: 1, y: 2}\n")
+        self.assertIs(data["a"], True)
+        self.assertIs(data["b"], False)
+        self.assertEqual(data["c"], {"x": 1, "y": 2})
+
+    def test_srt_numeric_caption_preserved_and_intro_silence_kept(self):
+        raw = (
+            "1\n00:00:02,000 --> 00:00:04,000\n1945\n\n"
+            "2\n00:00:04,500 --> 00:00:06,000\n- Dialog pembuka\n"
+        )
+        cues = srt_conv.parse_srt(raw)
+        self.assertEqual(cues[0]["text"], "1945")
+        self.assertEqual(cues[1]["text"], "- Dialog pembuka")
+        sb = srt_conv.convert_srt_to_dsl(cues)
+        total = sum(sc["duration"] for sc in sb["scenes"])
+        self.assertAlmostEqual(total, 6.0, places=2)
+        # First scene absorbs the 2s intro silence; title starts at the cue
+        self.assertEqual(sb["scenes"][0]["layers"][-1]["start"], 2.0)
+
+    def test_validator_survives_malformed_types(self):
+        bad = {
+            "width": "abc", "height": None, "fps": "fast", "palette": "nusantara-gold",
+            "scenes": [
+                "not-a-scene",
+                {"id": "s1", "duration": "soon", "camera": {"pan_x": ["a", "b"], "zoom": "wide"},
+                 "layers": ["oops", {"type": "caption_bar", "start": "x", "end": {}, "text": "Hi"}]},
+            ],
+        }
+        rep = validator.validate_dsl(bad)
+        self.assertFalse(rep["valid"])
+        self.assertTrue(rep["errors"])
+
+    def test_validator_pan_and_zoom_thresholds_match_schema(self):
+        sb = {
+            "width": 1920, "height": 1080, "fps": 24, "palette": "nusantara-gold",
+            "scenes": [{"id": "s1", "duration": 3.0,
+                        "camera": {"pan_x": [0.0, 0.20], "zoom": [1.0, 1.48]},
+                        "layers": [{"type": "sky_gradient"}]}],
+        }
+        rules = [w["rule"] for w in validator.validate_dsl(sb)["warnings"]]
+        self.assertIn("extreme-camera-pan", rules)
+        self.assertIn("extreme-camera-zoom", rules)
+
+    def test_enter_pop_produces_scale_motion(self):
+        r = engine.LayerCutRenderer({
+            "width": 540, "height": 960, "fps": 12, "palette": "desert-amber",
+            "scenes": [{"id": "s1", "duration": 2.0, "layers": [{"type": "sky_gradient"}]}],
+        })
+        layer = {"type": "caption_bar", "start": 0.0, "enter": "pop", "enter_duration": 0.4}
+        _, _, op_mid, scale_mid = r._compute_ui_motion(layer, 0.1, 2.0)
+        _, _, op_done, scale_done = r._compute_ui_motion(layer, 1.0, 2.0)
+        self.assertLess(scale_mid, 1.0)
+        self.assertGreater(op_mid, 0.0)
+        self.assertEqual(scale_done, 1.0)
+        self.assertEqual(op_done, 1.0)
+
+    def test_image_layer_enter_fade_starts_invisible(self):
+        with tempfile.TemporaryDirectory() as td:
+            plate = Path(td) / "plate.png"
+            Image.new("RGBA", (80, 80), (230, 60, 40, 255)).save(plate)
+            base = {
+                "width": 540, "height": 960, "fps": 12, "palette": "desert-amber",
+                "scenes": [{"id": "s1", "duration": 2.0, "layers": [{"type": "sky_gradient"}]}],
+            }
+            with_img = json.loads(json.dumps(base))
+            with_img["scenes"][0]["layers"].append(
+                {"type": "image_layer", "src": "plate.png", "x": 0.5, "y": 0.5, "w": 0.4,
+                 "enter": "fade", "enter_duration": 0.5})
+            r_base = engine.LayerCutRenderer(base, storyboard_dir=Path(td))
+            r_img = engine.LayerCutRenderer(with_img, storyboard_dir=Path(td))
+            # At t=0 the fade has opacity 0: frame identical to no-image frame
+            self.assertEqual(r_base.render_frame(0).tobytes(), r_img.render_frame(0).tobytes())
+            # After the fade completes the plate is visible
+            self.assertNotEqual(r_base.render_frame(20).tobytes(), r_img.render_frame(20).tobytes())
+
+    def test_svg_image_layer_and_actor_sprite_are_embedded(self):
+        with tempfile.TemporaryDirectory() as td:
+            plate = Path(td) / "plate.png"
+            Image.new("RGBA", (80, 80), (230, 60, 40, 255)).save(plate)
+            sb = {
+                "width": 540, "height": 960, "fps": 12, "palette": "desert-amber",
+                "scenes": [{"id": "s1", "duration": 2.0, "layers": [
+                    {"type": "sky_gradient"},
+                    {"type": "image_layer", "src": "plate.png", "x": 0.5, "y": 0.5, "w": 0.4},
+                    {"type": "actor_layer", "src": "plate.png", "x": 0.4, "y": 0.8},
+                    {"type": "foreground_frame", "variant": "palms"},
+                    {"type": "particles", "variant": "birds", "count": 12},
+                ]}],
+            }
+            comp = svgcomp.LayerCutSVGCompiler(sb, storyboard_dir=Path(td))
+            svg = comp.compile_frame_svg(6)
+            ET.fromstring(svg)
+            self.assertIn("<image", svg)
+            self.assertIn("data:image/png;base64,", svg)
+            self.assertEqual(comp.warnings, [])
+
+    def test_svg_transition_blends_previous_scene(self):
+        sb = {
+            "width": 540, "height": 960, "fps": 12, "palette": "desert-amber",
+            "scenes": [
+                {"id": "s1", "duration": 2.0, "layers": [{"type": "sky_gradient"}]},
+                {"id": "s2", "duration": 2.0, "transition": "dip_to_black",
+                 "layers": [{"type": "sky_gradient"}]},
+            ],
+        }
+        comp = svgcomp.LayerCutSVGCompiler(sb)
+        svg_mid = comp.compile_frame_svg(25)  # 0.083s into scene 2, inside dip
+        ET.fromstring(svg_mid)
+        self.assertIn('fill="#000000"', svg_mid)
+        svg_late = comp.compile_frame_svg(40)  # after the transition window
+        self.assertNotIn('fill="#000000"', svg_late)
 
 
 if __name__ == "__main__":

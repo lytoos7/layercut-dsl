@@ -1,6 +1,6 @@
 <p align="center"><img src="logo.png" alt="LayerCut DSL logo" width="220"></p>
 
-# 🏔️ LayerCut DSL (`v1.0.2`)
+# 🏔️ LayerCut DSL (`v1.1.0`)
 
 > **Zero-browser 2.5D flat cinematic diorama, parallax, & vector SVG video engine driven by concise YAML.**  
 > Turn 40-line YAML storyboards or `.srt` narrations into depth-stratified 9:16 Reels/Shorts/TikTok or 16:9 widescreen establishing shots — with both a fast tight-bbox **Pillow** backend and a **YAML → Vector SVG (`resvg`)** compiler (no Chromium, no Node.js, no PyYAML required).
@@ -40,9 +40,19 @@ Copy `skills/layercut-dsl/` into your agent's skills directory:
 - **Claude Code:** `.claude/skills/layercut-dsl/` or `~/.claude/skills/layercut-dsl/`
 - **Muse AI / Open Agent Standard:** `.agents/skills/layercut-dsl/`
 
+Then install the dependency from inside the copied skill folder (`pip install -r requirements.txt` in that folder). All commands in `SKILL.md` are relative to the skill folder itself, so they work from wherever the skill is installed.
+
+### 3. Or Install with pip
+```bash
+pip install .
+```
+This installs the engine modules plus the `layercut-render`, `layercut-validate`, and `layercut-srt` console commands.
+
 ---
 
 ## Quick Start
+
+> Windows: use `py` instead of `python3`, and type each command on a single line (the `\` line continuations below are POSIX shell syntax).
 
 ### 1. Check dependencies & run tests
 ```bash
@@ -81,14 +91,14 @@ python3 skills/layercut-dsl/scripts/render_layercut.py examples/nusantara_spice_
 
 ---
 
-## Scope & Honest Limitations
+## Scope & Limitations
 
 - **2.5D Diorama & Establishing-Shot Engine (Not Full Character Rigging):** Procedural silhouettes (`architecture`, `actor_layer`) are ideal for atmospheric backgrounds, travel/establishing shots, and stylized historical narration. For hero historical monuments with photorealistic detail (e.g., exact Borobudur carvings) or acting characters, supply custom transparent `.png` artwork via `image_layer` or PNG sprite frames via `actor_layer.sprites`.
-- **Dual Backend Status:** Vector SVG compilation (`--export-svg`) and `--backend pillow` (default, ~1.8x–1.9x faster single-core than naive full-frame RGBA compositing) are fully covered by automated tests and CI. Live rasterization via `--backend resvg` is currently **experimental** (not exercised against an installed `resvg` binary in CI); test locally if you install `resvg` on your PATH.
+- **Dual Backend Status:** Vector SVG compilation (`--export-svg`) and `--backend pillow` (default, ~1.8x–1.9x faster single-core than naive full-frame RGBA compositing) are covered by automated tests. The SVG backend supports the same layer set (including `image_layer`, actor PNG sprites, scene transitions, and enter/exit animations), but it is a vector approximation of the Pillow raster — see the SVG Backend Notes in `SKILL.md`. Rasterizing via `--backend resvg` uses in-process CairoSVG when installed; otherwise it spawns one `resvg` subprocess per frame and is considerably slower.
 - **Built-In YAML Subset:** Zero-dependency YAML supports nested maps, lists, inline arrays/dicts, quoted strings, numbers, booleans, `null`, and comments. Install `PyYAML` for advanced YAML anchors/aliases (`&` / `*`).
 
 ---
 
 ## Changelog & License
 
-See [CHANGELOG.md](CHANGELOG.md). Licensed under the [MIT License](LICENSE).
+See [CHANGELOG.md](CHANGELOG.md). Licensed under the [LayerCut DSL Commercial License](LICENSE) — you own the videos you render; redistribution of the software itself is not permitted.

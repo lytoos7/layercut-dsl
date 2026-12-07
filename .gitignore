@@ -10,3 +10,5 @@ out/
 *.wav
 !examples/assets/*.png
 !examples/assets/*.gif
+build/
+*.egg-info/

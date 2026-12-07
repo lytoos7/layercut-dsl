@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-svg_compiler.py (v1.0.2): Deterministic LayerCut DSL -> Vector SVG compiler.
+svg_compiler.py (v1.1.0): Deterministic LayerCut DSL -> Vector SVG compiler.
 Compiles any frame of a YAML/JSON LayerCut storyboard into a standalone
 <svg viewBox="0 0 W H"> document with 2.5D depth-stratified parallax transforms,
 multi-stop sky gradients, flat-cinematic silhouettes, animated actors, particles,
@@ -9,11 +9,20 @@ and documentary typography.
 Can be exported directly (--export-svg) or rasterized via `resvg` (--backend resvg).
 """
 
+import base64
 import html
 import math
 import random
+import sys
 from pathlib import Path
 from typing import Any
+
+# Bootstrap: sibling modules must be importable even when this file is
+# imported (not run as a script) or re-imported by a multiprocessing
+# `spawn` worker, where the caller's runtime sys.path mutations are absent.
+_SCRIPTS_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPTS_DIR)
 
 from layercut_engine import (
     DEFAULT_ANCHOR,
@@ -57,8 +66,11 @@ def _parallax_transform(w: int, h: int, cam_x: float, cam_y: float, cam_zoom: fl
 class LayerCutSVGCompiler:
     """Compiles LayerCut DSL storyboards into frame-accurate standalone SVG documents."""
 
-    def __init__(self, storyboard: dict[str, Any], proxy_scale: float = 1.0):
+    def __init__(self, storyboard: dict[str, Any], proxy_scale: float = 1.0, storyboard_dir: Path | None = None):
         self.sb = storyboard
+        self.storyboard_dir = storyboard_dir or Path(".")
+        self.warnings: list[str] = []
+        self._asset_cache: dict[str, tuple[str, int, int] | None] = {}
         self.proxy_scale = max(0.2, min(1.0, float(proxy_scale)))
         self.palettes = load_palettes()
         pal_name = storyboard.get("palette", "nusantara-gold")
@@ -87,6 +99,69 @@ class LayerCutSVGCompiler:
             cursor += dur
         self.total_duration = cursor
         self.total_frames = max(1, int(round(self.total_duration * self.fps)))
+
+    def _warn_once(self, msg: str):
+        if msg not in self.warnings:
+            self.warnings.append(msg)
+
+    def _resolve_asset(self, src: str) -> tuple[str, int, int] | None:
+        """
+        Resolve an image asset to (data_uri, native_w, native_h), embedding
+        the file so compiled SVGs stay self-contained and rasterizers
+        (resvg/CairoSVG) can find the pixels regardless of working directory.
+        Returns None when the file cannot be found.
+        """
+        if src in self._asset_cache:
+            return self._asset_cache[src]
+        result: tuple[str, int, int] | None = None
+        p = Path(src)
+        if not p.is_absolute():
+            p = self.storyboard_dir / src
+        if p.exists():
+            try:
+                from PIL import Image as _PILImage
+                with _PILImage.open(p) as im:
+                    nw, nh = im.size
+                mime = "image/png" if p.suffix.lower() == ".png" else "image/jpeg"
+                uri = f"data:{mime};base64," + base64.b64encode(p.read_bytes()).decode("ascii")
+                result = (uri, max(1, nw), max(1, nh))
+            except Exception:
+                result = None
+        self._asset_cache[src] = result
+        return result
+
+    def _layer_motion(self, layer: dict[str, Any], local_t: float, dur: float, default_enter: str = "none") -> tuple[float, float, float, float]:
+        """(dx, dy, opacity, scale) for enter/exit animations, mirroring the Pillow engine."""
+        start = float(layer.get("start", 0.0))
+        end = float(layer["end"]) if layer.get("end") is not None else dur
+        if local_t < start or local_t > end:
+            return (0.0, 0.0, 0.0, 1.0)
+        dx, dy, op, scale_v = 0.0, 0.0, 1.0, 1.0
+        enter = layer.get("enter", default_enter)
+        edur = max(0.05, float(layer.get("enter_duration", 0.40)))
+        if enter != "none" and local_t < start + edur:
+            p = apply_easing((local_t - start) / edur, "ease_out")
+            op *= p
+            if enter == "slide_up":
+                dy += (1.0 - p) * 42 * self.scale
+            elif enter == "slide_left":
+                dx += (1.0 - p) * 65 * self.scale
+            elif enter == "slide_right":
+                dx -= (1.0 - p) * 65 * self.scale
+            elif enter == "pop":
+                scale_v = 0.55 + 0.45 * p
+        exit_m = layer.get("exit", "none")
+        xdur = max(0.05, float(layer.get("exit_duration", 0.30)))
+        if exit_m != "none" and local_t > end - xdur:
+            q = apply_easing((local_t - (end - xdur)) / xdur, "ease_in")
+            op *= (1.0 - q)
+            if exit_m == "slide_down":
+                dy += q * 38 * self.scale
+            elif exit_m == "slide_left":
+                dx -= q * 65 * self.scale
+            elif exit_m == "slide_right":
+                dx += q * 65 * self.scale
+        return (dx, dy, max(0.0, min(1.0, op)), scale_v)
 
     def _scene_palette(self, scene: dict[str, Any]) -> dict[str, Any]:
         if scene.get("palette") and scene["palette"] in self.palettes:
@@ -128,6 +203,35 @@ class LayerCutSVGCompiler:
 
         cx = bx + dx
         cy = by + bob
+
+        # External PNG sprite / sprite sequence (embedded as data URI)
+        sprite_src: str | None = None
+        sprites = layer.get("sprites")
+        if isinstance(sprites, list) and sprites:
+            sprite_fps = float(layer.get("sprite_fps", 6.0))
+            sprite_src = str(sprites[int(local_t * sprite_fps) % len(sprites)])
+        elif layer.get("src"):
+            sprite_src = str(layer["src"])
+        if sprite_src:
+            asset = self._resolve_asset(sprite_src)
+            if asset is None:
+                self._warn_once(f"actor_layer sprite '{sprite_src}' not found; procedural silhouette used instead.")
+            else:
+                uri, nw, nh = asset
+                tw = max(12.0, float(layer.get("w", 0.22)) * float(layer.get("scale", 1.0)) * w)
+                th = tw * nh / max(1, nw)
+                anchor = layer.get("anchor", DEFAULT_ANCHOR.get("actor_layer", "center"))
+                if anchor == "top-left":
+                    ix, iy = cx, cy
+                else:
+                    ix, iy = cx - tw / 2.0, cy - th
+                flip = ' transform="translate({:.1f} 0) scale(-1 1)"'.format(2 * ix + tw) if facing < 0 else ""
+                els = [f'<image href="{uri}" x="{ix:.1f}" y="{iy:.1f}" width="{tw:.1f}" height="{th:.1f}"{flip}/>']
+                if haze > 0.0:
+                    fog = _haze_hex("haze_color", palette, haze=0.0)
+                    els.append(f'<rect x="{ix:.1f}" y="{iy:.1f}" width="{tw:.1f}" height="{th:.1f}" fill="{fog}" opacity="{min(0.65, haze):.2f}"/>')
+                return "".join(els)
+
         els = []
         if variant == "crowd":
             offsets = [(-48, 0, 0.85), (0, -4, 1.0), (46, 2, 0.90)]
@@ -171,7 +275,7 @@ class LayerCutSVGCompiler:
                 els.append(f'<polygon points="{_pts_str(mount)}" fill="{fill}"/>')
         return "".join(els)
 
-    def compile_frame_svg(self, frame_idx: int) -> str:
+    def _compile_parts(self, frame_idx: int) -> tuple[str, str, dict[str, Any]]:
         t = min(self.total_duration - 1e-6, max(0.0, frame_idx / self.fps))
         active_idx = len(self.scene_timings) - 1
         for i, (s_start, s_end, _) in enumerate(self.scene_timings):
@@ -335,7 +439,7 @@ class LayerCutSVGCompiler:
                     sr = 66 * asc
                     parts.append(f'<ellipse cx="{cx:.1f}" cy="{cur_y - sr*0.55:.1f}" rx="{sr:.1f}" ry="{sr*0.92:.1f}" fill="{col}"/>')
                     parts.append(f'<polygon points="{_pts_str([(cx-18*asc, cur_y-sr*1.3),(cx, cur_y-sr*3.0),(cx+18*asc, cur_y-sr*1.3)])}" fill="{col}"/>')
-                    # Central stone stairway & tiered hillside below base_y (prevents flat empty bottom!)
+                    # Central stone stairway & tiered hillside below base_y
                     stair_col = _haze_hex("near_layer", palette, haze=0.18)
                     parts.append(f'<polygon points="{_pts_str([(cx-42*asc, base_y-220*asc),(cx+42*asc, base_y-220*asc),(cx+115*asc, h*1.2),(cx-115*asc, h*1.2)])}" fill="{stair_col}" opacity="0.55"/>')
                     for step_i in range(4):
@@ -368,11 +472,71 @@ class LayerCutSVGCompiler:
                             parts.append(f'<polygon points="{_pts_str([(sx+mx+4*ssc, sy-hh-mh*0.94),(sx+mx+sw_s, sy-hh-mh*0.25),(sx+mx+4*ssc, sy-hh-14*ssc)])}" fill="{sail_hex}" opacity="0.88"/>')
                         parts.append(f'<circle cx="{sx-hw*0.46:.1f}" cy="{sy-hh-8*ssc:.1f}" r="{6*ssc:.1f}" fill="{acc}"/>')
 
-                else:  # fortress / skyline / arches compact vector fallback
+                elif variant == "skyline":
+                    # Row of towers with lit windows, seeded like the Pillow plate
+                    rng_sky = random.Random(lseed + 55)
+                    x_cur = -w * 0.25
+                    while x_cur < w * 1.25:
+                        bw_s = rng_sky.uniform(55, 135) * asc
+                        bh_s = rng_sky.uniform(110, 390) * asc
+                        parts.append(f'<rect x="{x_cur:.1f}" y="{base_y - bh_s:.1f}" width="{bw_s - 4*asc:.1f}" height="{bh_s + h*0.4:.1f}" fill="{col}"/>')
+                        wy = base_y - bh_s + 18 * asc
+                        while wy < base_y - 16 * asc:
+                            wx = x_cur + 10 * asc
+                            while wx < x_cur + bw_s - 14 * asc:
+                                if rng_sky.random() < 0.28:
+                                    parts.append(f'<rect x="{wx:.1f}" y="{wy:.1f}" width="{8*asc:.1f}" height="{10*asc:.1f}" fill="{acc}"/>')
+                                wx += 18 * asc
+                            wy += 24 * asc
+                        x_cur += bw_s
+
+                elif variant == "arches":
+                    # Arcade: top beam, pillars, and arch crowns above a plinth
+                    parts.append(f'<rect x="{-w*0.25:.1f}" y="{base_y - 170*asc:.1f}" width="{w*1.5:.1f}" height="{50*asc:.1f}" fill="{col}"/>')
+                    span = max(80.0, 145 * asc)
+                    ax = -w * 0.25 - span
+                    while ax < w * 1.25:
+                        parts.append(f'<rect x="{ax:.1f}" y="{base_y - 130*asc:.1f}" width="{span*0.24:.1f}" height="{h*0.9:.1f}" fill="{col}"/>')
+                        parts.append(f'<path d="M {ax + span*0.12:.1f} {base_y - 85*asc:.1f} A {span*0.5:.1f} {55*asc:.1f} 0 0 1 {ax + span*1.12:.1f} {base_y - 85*asc:.1f} L {ax + span*1.12:.1f} {base_y - 130*asc:.1f} L {ax + span*0.12:.1f} {base_y - 130*asc:.1f} Z" fill="{col}"/>')
+                        ax += span
+                    parts.append(f'<rect x="{-w*0.25:.1f}" y="{base_y:.1f}" width="{w*1.5:.1f}" height="{h*0.5:.1f}" fill="{col}"/>')
+
+                else:  # fortress
                     parts.append(f'<rect x="{-w*0.25:.1f}" y="{base_y - 110*asc:.1f}" width="{w*1.5:.1f}" height="{h*0.8:.1f}" fill="{col}"/>')
+                    step = max(24.0, 44 * asc)
+                    bx_f = -w * 0.25
+                    while bx_f < w * 1.25:
+                        parts.append(f'<rect x="{bx_f:.1f}" y="{base_y - 140*asc:.1f}" width="{step*0.55:.1f}" height="{32*asc:.1f}" fill="{col}"/>')
+                        bx_f += step
                     for tx in [w * 0.22, w * 0.78]:
                         parts.append(f'<rect x="{tx-55*asc:.1f}" y="{base_y-235*asc:.1f}" width="{110*asc:.1f}" height="{235*asc:.1f}" fill="{col}"/>')
+                        parts.append(f'<polygon points="{_pts_str([(tx-65*asc, base_y-235*asc),(tx, base_y-300*asc),(tx+65*asc, base_y-235*asc)])}" fill="{col}"/>')
                 body.append(f'<g transform="{tf}">{"".join(parts)}</g>')
+
+            elif ltype == "image_layer":
+                src = str(layer.get("src", ""))
+                asset = self._resolve_asset(src) if src else None
+                if asset is None:
+                    self._warn_once(f"image_layer src '{src}' could not be resolved; layer skipped in SVG output.")
+                else:
+                    m_dx, m_dy, m_op, m_scale = self._layer_motion(layer, local_t, dur)
+                    if m_op > 0.02:
+                        uri, nw, nh = asset
+                        tw = float(layer.get("w", 0.50)) * w
+                        th = tw * nh / max(1, nw)
+                        anchor = layer.get("anchor", DEFAULT_ANCHOR.get("image_layer", "center"))
+                        icx, icy = resolve_anchor_center(float(layer.get("x", 0.50)) * w, float(layer.get("y", 0.55)) * h, tw, th, anchor)
+                        ix, iy = icx - tw / 2.0, icy - th / 2.0
+                        tf = _parallax_transform(w, h, cam_x, cam_y, cam_zoom, depth)
+                        motion_tf = f"translate({m_dx:.1f} {m_dy:.1f})"
+                        if abs(m_scale - 1.0) > 0.001:
+                            motion_tf += f" translate({icx:.1f} {icy:.1f}) scale({m_scale:.3f}) translate({-icx:.1f} {-icy:.1f})"
+                        els = [f'<image href="{uri}" x="{ix:.1f}" y="{iy:.1f}" width="{tw:.1f}" height="{th:.1f}"/>']
+                        haze = float(layer.get("haze", 0.0))
+                        if haze > 0.0:
+                            fog = _haze_hex("haze_color", palette, haze=0.0)
+                            els.append(f'<rect x="{ix:.1f}" y="{iy:.1f}" width="{tw:.1f}" height="{th:.1f}" fill="{fog}" opacity="{min(0.65, haze):.2f}"/>')
+                        body.append(f'<g transform="{tf}"><g transform="{motion_tf}" opacity="{m_op:.3f}">{"".join(els)}</g></g>')
 
             elif ltype == "actor_layer":
                 start_a = float(layer.get("start", 0.0))
@@ -390,7 +554,34 @@ class LayerCutSVGCompiler:
                     pw_c = 115 * sc
                     parts.append(f'<rect x="{-w*0.2:.1f}" y="{-h*0.2:.1f}" width="{w*0.2+pw_c:.1f}" height="{h*1.4:.1f}" fill="{col}"/>')
                     parts.append(f'<rect x="{w-pw_c:.1f}" y="{-h*0.2:.1f}" width="{w*0.2+pw_c:.1f}" height="{h*1.4:.1f}" fill="{col}"/>')
-                else:
+                    parts.append(f'<rect x="{-w*0.2:.1f}" y="{h*0.88:.1f}" width="{w*1.4:.1f}" height="{h*0.32:.1f}" fill="{col}"/>')
+                elif variant == "palms":
+                    # Curved trunks leaning in from both edges + drooping fronds
+                    for tx_f, lean in [(w * 0.04, 110 * sc), (w * 0.96, -110 * sc)]:
+                        top_x, top_y = tx_f + lean, h * 0.24
+                        parts.append(f'<path d="M {tx_f:.1f} {h*1.1:.1f} Q {tx_f + lean*0.35:.1f} {h*0.62:.1f} {top_x:.1f} {top_y:.1f}" stroke="{col}" stroke-width="{24*sc:.1f}" fill="none" stroke-linecap="round"/>')
+                        for ang_deg in (-160, -125, -80, -35, 10, 45, 145):
+                            ang = math.radians(ang_deg)
+                            flen = 220 * sc
+                            ex = top_x + math.cos(ang) * flen
+                            ey = top_y + math.sin(ang) * flen + 75 * sc
+                            parts.append(f'<path d="M {top_x:.1f} {top_y:.1f} Q {(top_x+ex)/2:.1f} {(top_y+ey)/2 - 45*sc:.1f} {ex:.1f} {ey:.1f}" stroke="{col}" stroke-width="{13*sc:.1f}" fill="none" stroke-linecap="round"/>')
+                    parts.append(f'<rect x="{-w*0.2:.1f}" y="{h*0.86:.1f}" width="{w*1.4:.1f}" height="{h*0.34:.1f}" fill="{col}"/>')
+                elif variant == "grass":
+                    gy = h * 0.86
+                    parts.append(f'<rect x="{-w*0.2:.1f}" y="{gy:.1f}" width="{w*1.4:.1f}" height="{h*0.34:.1f}" fill="{col}"/>')
+                    rng_g = random.Random(lseed + 99)
+                    for _ in range(95):
+                        gx = rng_g.uniform(-w * 0.2, w * 1.2)
+                        gh = rng_g.uniform(40, 145) * sc
+                        lean_g = rng_g.uniform(-35, 35) * sc
+                        parts.append(f'<polygon points="{_pts_str([(gx - 6*sc, gy + 10), (gx + lean_g, gy - gh), (gx + 6*sc, gy + 10)])}" fill="{col}"/>')
+                elif variant == "archway":
+                    parts.append(f'<rect x="{-w*0.2:.1f}" y="{-h*0.2:.1f}" width="{w*1.4:.1f}" height="{h*0.34:.1f}" fill="{col}"/>')
+                    parts.append(f'<rect x="{-w*0.2:.1f}" y="{-h*0.2:.1f}" width="{w*0.28:.1f}" height="{h*1.4:.1f}" fill="{col}"/>')
+                    parts.append(f'<rect x="{w*0.92:.1f}" y="{-h*0.2:.1f}" width="{w*0.28:.1f}" height="{h*1.4:.1f}" fill="{col}"/>')
+                    parts.append(f'<rect x="{-w*0.2:.1f}" y="{h*0.88:.1f}" width="{w*1.4:.1f}" height="{h*0.32:.1f}" fill="{col}"/>')
+                else:  # hills
                     parts.append(f'<polygon points="{_pts_str([(-w*0.2, h*1.2),(-w*0.2, h*0.74),(w*0.28, h*0.82),(w*0.56, h*1.2)])}" fill="{col}"/>')
                     parts.append(f'<polygon points="{_pts_str([(w*1.2, h*1.2),(w*1.2, h*0.71),(w*0.72, h*0.80),(w*0.44, h*1.2)])}" fill="{col}"/>')
                 body.append(f'<g transform="{tf}">{"".join(parts)}</g>')
@@ -407,22 +598,50 @@ class LayerCutSVGCompiler:
                     bx, by = rng.uniform(0.0, 1.0), rng.uniform(0.0, 1.0)
                     sz = rng.uniform(2.0, 6.0) * sc
                     ph = rng.uniform(0.0, math.pi * 2)
-                    if variant == "stars" and by > 0.58:
-                        continue
-                    px = ((bx + local_t * 0.018 * speed - cam_x * depth * 0.4) % 1.0) * w
-                    py = ((by - local_t * 0.015 * speed - cam_y * depth * 0.4) % 1.0) * h
-                    op = 0.45 + 0.35 * math.sin(local_t * 2.0 + ph)
-                    parts.append(f'<circle cx="{px:.1f}" cy="{py:.1f}" r="{sz:.1f}" fill="{p_hex}" opacity="{op:.2f}"/>')
+                    if variant == "stars":
+                        if by > 0.58:
+                            continue
+                        px = ((bx - cam_x * depth * 0.12) % 1.0) * w
+                        py = ((by - cam_y * depth * 0.12) % 0.62) * h
+                        op = 0.45 + 0.55 * math.sin(local_t * (1.8 + (i % 5) * 0.4) + ph)
+                        parts.append(f'<circle cx="{px:.1f}" cy="{py:.1f}" r="{max(1.0, sz*0.48):.1f}" fill="{p_hex}" opacity="{abs(op):.2f}"/>')
+                    elif variant == "birds":
+                        if by > 0.48:
+                            continue
+                        px = ((bx + local_t * 0.055 * speed - cam_x * depth * 0.35) % 1.15 - 0.07) * w
+                        py = (by + math.sin(local_t * 1.8 + ph) * 0.015 - cam_y * depth * 0.35) * h
+                        wing = math.sin(local_t * 7.5 + ph) * (6.5 * sc)
+                        span = (12 + (i % 3) * 4) * sc
+                        bird_hex = _rgb_hex(hex_to_rgb("near_layer", palette))
+                        parts.append(f'<polyline points="{px-span:.1f},{py-wing:.1f} {px:.1f},{py:.1f} {px+span:.1f},{py-wing:.1f}" fill="none" stroke="{bird_hex}" stroke-width="{max(2.0, 2.6*sc):.1f}"/>')
+                    elif variant == "rain":
+                        px = ((bx - local_t * 0.08 * speed - cam_x * depth * 0.4) % 1.0) * w
+                        py = ((by + local_t * 0.65 * speed - cam_y * depth * 0.4) % 1.0) * h
+                        parts.append(f'<line x1="{px:.1f}" y1="{py:.1f}" x2="{px - 6*sc:.1f}" y2="{py + 26*sc:.1f}" stroke="{p_hex}" stroke-width="{max(1.0, 2*sc):.1f}" opacity="0.47"/>')
+                    elif variant == "snow":
+                        px = ((bx + math.sin(local_t * 1.1 + ph) * 0.04 - cam_x * depth * 0.45) % 1.0) * w
+                        py = ((by + local_t * 0.09 * speed - cam_y * depth * 0.45) % 1.0) * h
+                        parts.append(f'<circle cx="{px:.1f}" cy="{py:.1f}" r="{sz:.1f}" fill="{p_hex}" opacity="0.69"/>')
+                    elif variant == "embers":
+                        px = ((bx + math.sin(local_t * 1.4 + ph) * 0.03 - cam_x * depth * 0.5) % 1.0) * w
+                        py = ((by - local_t * 0.12 * speed - cam_y * depth * 0.5) % 1.0) * h
+                        op = 0.66 + 0.29 * math.sin(local_t * 5.0 + ph)
+                        parts.append(f'<circle cx="{px:.1f}" cy="{py:.1f}" r="{sz:.1f}" fill="{p_hex}" opacity="{op:.2f}"/>')
+                    else:  # dust
+                        px = ((bx + local_t * 0.018 * speed - cam_x * depth * 0.4) % 1.0) * w
+                        py = ((by - local_t * 0.015 * speed - cam_y * depth * 0.4) % 1.0) * h
+                        op = 0.45 + 0.35 * math.sin(local_t * 2.0 + ph)
+                        parts.append(f'<circle cx="{px:.1f}" cy="{py:.1f}" r="{sz:.1f}" fill="{p_hex}" opacity="{op:.2f}"/>')
                 body.append(f'<g>{"".join(parts)}</g>')
 
-        # Vignette radial gradient
+        # Vignette radial gradient (id is scene-scoped so transition blends never collide)
         if self.vignette > 0.0:
             defs.append(
-                f'<radialGradient id="vig" cx="50%" cy="50%" r="72%">'
+                f'<radialGradient id="vig_{active_idx}" cx="50%" cy="50%" r="72%">'
                 f'<stop offset="55%" stop-color="#06080C" stop-opacity="0"/>'
                 f'<stop offset="100%" stop-color="#06080C" stop-opacity="{self.vignette*0.72:.2f}"/></radialGradient>'
             )
-            body.append(f'<rect width="{w}" height="{h}" fill="url(#vig)"/>')
+            body.append(f'<rect width="{w}" height="{h}" fill="url(#vig_{active_idx})"/>')
 
         # Screen-space UI layers
         for li, layer in enumerate(scene.get("layers", [])):
@@ -434,6 +653,10 @@ class LayerCutSVGCompiler:
             if local_t < start or local_t > end:
                 continue
             lay = measure_ui_layer_layout(layer, w, h)
+            m_dx, m_dy, m_op, m_scale = self._layer_motion(layer, local_t, dur, default_enter="slide_up")
+            if m_op <= 0.02:
+                continue
+            ui_els: list[str] = []
             pbg = _rgb_hex(hex_to_rgb(layer.get("panel_bg", "panel_bg"), palette))
             acc = _rgb_hex(hex_to_rgb(layer.get("accent_color", "accent"), palette))
             txt_p = _rgb_hex(hex_to_rgb(layer.get("text_color", "text_primary"), palette))
@@ -443,56 +666,123 @@ class LayerCutSVGCompiler:
 
             if ltype == "title_card":
                 if layer.get("backdrop", True):
-                    body.append(f'<rect x="{x0:.1f}" y="{y0:.1f}" width="{bw:.1f}" height="{bh:.1f}" rx="{14*sc:.1f}" fill="{pbg}" opacity="0.62"/>')
+                    ui_els.append(f'<rect x="{x0:.1f}" y="{y0:.1f}" width="{bw:.1f}" height="{bh:.1f}" rx="{14*sc:.1f}" fill="{pbg}" opacity="0.62"/>')
                 cur_y = y0 + 28 * sc
                 if layer.get("kicker"):
                     ks = max(12, int(round(lay["eff_font_px"] * 0.36)))
-                    body.append(f'<text x="{cx:.1f}" y="{cur_y + ks:.1f}" text-anchor="middle" font-family="monospace" font-weight="700" font-size="{ks}" fill="{acc}">{_esc(str(layer["kicker"]).upper())}</text>')
+                    ui_els.append(f'<text x="{cx:.1f}" y="{cur_y + ks:.1f}" text-anchor="middle" font-family="monospace" font-weight="700" font-size="{ks}" fill="{acc}">{_esc(str(layer["kicker"]).upper())}</text>')
                     cur_y += ks + 18 * sc
                 for ln in lay["t_lines"]:
-                    body.append(f'<text x="{cx:.1f}" y="{cur_y + lay["eff_font_px"]*0.88:.1f}" text-anchor="middle" font-family="serif" font-weight="700" font-size="{lay["eff_font_px"]}" fill="{txt_p}">{_esc(ln)}</text>')
+                    ui_els.append(f'<text x="{cx:.1f}" y="{cur_y + lay["eff_font_px"]*0.88:.1f}" text-anchor="middle" font-family="serif" font-weight="700" font-size="{lay["eff_font_px"]}" fill="{txt_p}">{_esc(ln)}</text>')
                     cur_y += lay["t_lh"]
                 rw = min(bw * 0.42, 180 * sc)
-                body.append(f'<rect x="{cx-rw/2:.1f}" y="{cur_y+6*sc:.1f}" width="{rw:.1f}" height="{4*sc:.1f}" fill="{acc}"/>')
+                ui_els.append(f'<rect x="{cx-rw/2:.1f}" y="{cur_y+6*sc:.1f}" width="{rw:.1f}" height="{4*sc:.1f}" fill="{acc}"/>')
                 cur_y += 22 * sc
                 ss = max(12, int(round(lay["eff_font_px"] * 0.48)))
                 for ln in lay["s_lines"]:
-                    body.append(f'<text x="{cx:.1f}" y="{cur_y + ss:.1f}" text-anchor="middle" font-family="sans-serif" font-weight="700" font-size="{ss}" fill="{txt_m}">{_esc(ln)}</text>')
+                    ui_els.append(f'<text x="{cx:.1f}" y="{cur_y + ss:.1f}" text-anchor="middle" font-family="sans-serif" font-weight="700" font-size="{ss}" fill="{txt_m}">{_esc(ln)}</text>')
                     cur_y += lay["s_lh"]
             elif ltype == "caption_bar":
-                body.append(f'<rect x="{x0:.1f}" y="{y0:.1f}" width="{bw:.1f}" height="{bh:.1f}" rx="{14*sc:.1f}" fill="{pbg}" opacity="0.78"/>')
-                body.append(f'<rect x="{x0+bw*0.35:.1f}" y="{y0:.1f}" width="{bw*0.30:.1f}" height="{4*sc:.1f}" fill="{acc}"/>')
+                ui_els.append(f'<rect x="{x0:.1f}" y="{y0:.1f}" width="{bw:.1f}" height="{bh:.1f}" rx="{14*sc:.1f}" fill="{pbg}" opacity="0.78"/>')
+                ui_els.append(f'<rect x="{x0+bw*0.35:.1f}" y="{y0:.1f}" width="{bw*0.30:.1f}" height="{4*sc:.1f}" fill="{acc}"/>')
                 total_th = len(lay["lines"]) * lay["lh"]
                 cur_y = cy - total_th / 2.0
                 for ln in lay["lines"]:
-                    body.append(f'<text x="{cx:.1f}" y="{cur_y + lay["eff_font_px"]*0.9:.1f}" text-anchor="middle" font-family="sans-serif" font-weight="700" font-size="{lay["eff_font_px"]}" fill="{txt_p}">{_esc(ln)}</text>')
+                    ui_els.append(f'<text x="{cx:.1f}" y="{cur_y + lay["eff_font_px"]*0.9:.1f}" text-anchor="middle" font-family="sans-serif" font-weight="700" font-size="{lay["eff_font_px"]}" fill="{txt_p}">{_esc(ln)}</text>')
                     cur_y += lay["lh"]
             elif ltype == "lower_third":
                 bar_w = max(6.0, 10.0 * sc)
-                body.append(f'<rect x="{x0:.1f}" y="{y0:.1f}" width="{bw:.1f}" height="{bh:.1f}" rx="{10*sc:.1f}" fill="{pbg}" opacity="0.82"/>')
-                body.append(f'<rect x="{x0:.1f}" y="{y0:.1f}" width="{bar_w:.1f}" height="{bh:.1f}" fill="{acc}"/>')
+                ui_els.append(f'<rect x="{x0:.1f}" y="{y0:.1f}" width="{bw:.1f}" height="{bh:.1f}" rx="{10*sc:.1f}" fill="{pbg}" opacity="0.82"/>')
+                ui_els.append(f'<rect x="{x0:.1f}" y="{y0:.1f}" width="{bar_w:.1f}" height="{bh:.1f}" fill="{acc}"/>')
                 tx = x0 + bar_w + 20 * sc
-                body.append(f'<text x="{tx:.1f}" y="{y0 + bh*0.44:.1f}" font-family="sans-serif" font-weight="700" font-size="{lay["eff_font_px"]}" fill="{txt_p}">{_esc(layer.get("title", ""))}</text>')
+                ui_els.append(f'<text x="{tx:.1f}" y="{y0 + bh*0.44:.1f}" font-family="sans-serif" font-weight="700" font-size="{lay["eff_font_px"]}" fill="{txt_p}">{_esc(layer.get("title", ""))}</text>')
                 if layer.get("subtitle"):
                     ss = max(12, int(round(lay["eff_font_px"] * 0.68)))
-                    body.append(f'<text x="{tx:.1f}" y="{y0 + bh*0.78:.1f}" font-family="monospace" font-weight="700" font-size="{ss}" fill="{acc}">{_esc(str(layer["subtitle"]).upper())}</text>')
+                    ui_els.append(f'<text x="{tx:.1f}" y="{y0 + bh*0.78:.1f}" font-family="monospace" font-weight="700" font-size="{ss}" fill="{acc}">{_esc(str(layer["subtitle"]).upper())}</text>')
             elif ltype == "stat_callout":
-                body.append(f'<rect x="{x0:.1f}" y="{y0:.1f}" width="{bw:.1f}" height="{bh:.1f}" rx="{16*sc:.1f}" fill="{pbg}" opacity="0.74" stroke="{acc}" stroke-width="{3*sc:.1f}"/>')
-                body.append(f'<text x="{cx:.1f}" y="{y0 + lay["pad_y"] + lay["eff_font_px"]*0.85:.1f}" text-anchor="middle" font-family="sans-serif" font-weight="700" font-size="{lay["eff_font_px"]}" fill="{acc}">{_esc(layer.get("value", ""))}</text>')
+                ui_els.append(f'<rect x="{x0:.1f}" y="{y0:.1f}" width="{bw:.1f}" height="{bh:.1f}" rx="{16*sc:.1f}" fill="{pbg}" opacity="0.74" stroke="{acc}" stroke-width="{3*sc:.1f}"/>')
+                ui_els.append(f'<text x="{cx:.1f}" y="{y0 + lay["pad_y"] + lay["eff_font_px"]*0.85:.1f}" text-anchor="middle" font-family="sans-serif" font-weight="700" font-size="{lay["eff_font_px"]}" fill="{acc}">{_esc(layer.get("value", ""))}</text>')
                 if layer.get("label"):
                     ls = max(14, int(round(lay["eff_font_px"] * 0.30)))
-                    body.append(f'<text x="{cx:.1f}" y="{y0 + bh - lay["pad_y"]*0.75:.1f}" text-anchor="middle" font-family="monospace" font-weight="700" font-size="{ls}" fill="{txt_p}">{_esc(str(layer["label"]).upper())}</text>')
+                    ui_els.append(f'<text x="{cx:.1f}" y="{y0 + bh - lay["pad_y"]*0.75:.1f}" text-anchor="middle" font-family="monospace" font-weight="700" font-size="{ls}" fill="{txt_p}">{_esc(str(layer["label"]).upper())}</text>')
+
+            _seg = "".join(ui_els)
+            if m_op < 0.995 or m_dx or m_dy or abs(m_scale - 1.0) > 0.001:
+                _tfm = f'translate({m_dx:.1f} {m_dy:.1f})'
+                if abs(m_scale - 1.0) > 0.001:
+                    _tfm += f' translate({cx:.1f} {cy:.1f}) scale({m_scale:.3f}) translate({-cx:.1f} {-cy:.1f})'
+                body.append(f'<g transform="{_tfm}" opacity="{m_op:.3f}">{_seg}</g>')
+            else:
+                body.append(_seg)
 
         if self.letterbox:
             bh_lb = max(8, int(round(h * 0.075)))
             body.append(f'<rect x="0" y="0" width="{w}" height="{bh_lb}" fill="#040508"/>')
             body.append(f'<rect x="0" y="{h - bh_lb}" width="{w}" height="{bh_lb}" fill="#040508"/>')
 
-        defs_block = f"<defs>{''.join(defs)}</defs>" if defs else ""
+        meta = {"active_idx": active_idx, "local_t": local_t, "dur": dur, "scene": scene}
+        return "".join(defs), "".join(body), meta
+
+    def compile_frame_svg(self, frame_idx: int) -> str:
+        defs, body, meta = self._compile_parts(frame_idx)
+        w, h = self.width, self.height
+        scene = meta["scene"]
+        active_idx = meta["active_idx"]
+        local_t = meta["local_t"]
+        trans = scene.get("transition", "cut")
+        trans_dur = max(0.10, float(scene.get("transition_duration", 0.45)))
+
+        # Scene transitions: blend this frame with the previous scene's final
+        # frame, mirroring the Pillow engine's full-frame transition compositing.
+        if active_idx > 0 and trans != "cut" and local_t < trans_dur:
+            prev_last = max(0, int(round(self.scene_timings[active_idx - 1][1] * self.fps)) - 1)
+            pdefs, pbody, _ = self._compile_parts(prev_last)
+            p = apply_easing(local_t / trans_dur, "ease_in_out")
+            defs = pdefs + defs
+            if trans == "crossfade":
+                body = f'<g opacity="{1.0 - p:.3f}">{pbody}</g><g opacity="{p:.3f}">{body}</g>'
+            elif trans == "dip_to_black":
+                if p < 0.5:
+                    body = f'{pbody}<rect width="{w}" height="{h}" fill="#000000" opacity="{p * 2.0:.3f}"/>'
+                else:
+                    body = f'{body}<rect width="{w}" height="{h}" fill="#000000" opacity="{2.0 - 2.0 * p:.3f}"/>'
+            elif trans == "wipe_left":
+                cut_x = (1.0 - p) * w
+                cid = f"wipe_{active_idx}"
+                defs += f'<clipPath id="{cid}"><rect x="{cut_x:.1f}" y="0" width="{w - cut_x:.1f}" height="{h}"/></clipPath>'
+                body = f'{pbody}<g clip-path="url(#{cid})">{body}</g>'
+            elif trans == "wipe_up":
+                cut_y = (1.0 - p) * h
+                cid = f"wipe_{active_idx}"
+                defs += f'<clipPath id="{cid}"><rect x="0" y="{cut_y:.1f}" width="{w}" height="{h - cut_y:.1f}"/></clipPath>'
+                body = f'{pbody}<g clip-path="url(#{cid})">{body}</g>'
+
+        defs_block = f"<defs>{defs}</defs>" if defs else ""
         return (
             f'<?xml version="1.0" encoding="UTF-8"?>\n'
             f'<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}">\n'
             f'{defs_block}\n'
-            f'{"".join(body)}\n'
+            f'{body}\n'
             f'</svg>\n'
         )
+
+
+def svg_feature_warnings(storyboard: dict[str, Any]) -> list[str]:
+    """
+    Static scan used by the CLI: features the SVG backend approximates
+    instead of reproducing pixel-exactly. Anything listed here is reported
+    to the user before an SVG/resvg render — never silently dropped.
+    """
+    notes: list[str] = []
+    for sc in storyboard.get("scenes", []) if isinstance(storyboard.get("scenes"), list) else []:
+        if not isinstance(sc, dict):
+            continue
+        for layer in sc.get("layers", []) if isinstance(sc.get("layers"), list) else []:
+            if not isinstance(layer, dict):
+                continue
+            ltype = layer.get("type", "")
+            if ltype == "ocean" and layer.get("waves", True):
+                notes.append("SVG backend: ocean shimmer bands are approximated (fewer, static-phase bands than the Pillow engine).")
+            if ltype == "actor_layer" and (layer.get("src") or layer.get("sprites")):
+                notes.append("SVG backend: actor PNG sprites are embedded as <image> elements (no per-pixel haze masking).")
+    return list(dict.fromkeys(notes))

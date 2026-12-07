@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-validate_dsl.py (v1.0.2): Strict, transparent pre-render validator for
+validate_dsl.py (v1.1.0): Strict, transparent pre-render validator for
 LayerCut DSL (.yaml, .yml, .json) storyboards.
 
 Checks:
@@ -18,6 +18,13 @@ import argparse
 import json
 import sys
 from pathlib import Path
+
+# Bootstrap: sibling modules must be importable even when this file is
+# imported (not run as a script) or re-imported by a multiprocessing
+# `spawn` worker, where the caller's runtime sys.path mutations are absent.
+_SCRIPTS_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPTS_DIR)
 
 from dsl_parser import load_dsl_file
 from layercut_engine import (
@@ -108,6 +115,20 @@ def _validate_normalized_coords(layer: dict, sid: str, li: int, errors: list[dic
     return ok
 
 
+def _safe_float(value, default: float) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _safe_int(value, default: int) -> int:
+    try:
+        return int(float(value))
+    except (TypeError, ValueError):
+        return default
+
+
 def validate_dsl(storyboard: dict, storyboard_dir: Path | None = None) -> dict:
     errors: list[dict] = []
     warnings: list[dict] = []
@@ -115,9 +136,20 @@ def validate_dsl(storyboard: dict, storyboard_dir: Path | None = None) -> dict:
     base_dir = storyboard_dir or Path(".")
     palettes = load_palettes()
 
-    w = int(storyboard.get("width", 1080))
-    h = int(storyboard.get("height", 1920))
-    fps = int(storyboard.get("fps", 24))
+    if not isinstance(storyboard, dict):
+        return {
+            "valid": False, "version": "1.1.0", "safezone_profile": "landscape-5pct-bounds",
+            "errors": [{"rule": "invalid-storyboard", "detail": "Storyboard root must be a mapping/object."}],
+            "warnings": [], "skipped_checks": [], "total_duration_s": 0.0, "total_frames": 0,
+        }
+
+    for field in ("width", "height", "fps"):
+        if field in storyboard and not isinstance(storyboard[field], (int, float)):
+            errors.append({"rule": "invalid-root-field-type",
+                           "detail": f"`{field}` must be a number, got {storyboard[field]!r}; a safe default was used for the remaining checks."})
+    w = _safe_int(storyboard.get("width", 1080), 1080)
+    h = _safe_int(storyboard.get("height", 1920), 1920)
+    fps = _safe_int(storyboard.get("fps", 24), 24)
     pal = storyboard.get("palette", "nusantara-gold")
     is_vertical = h > w
     safezone_profile = "vertical-9x16-hud" if is_vertical else "landscape-5pct-bounds"
@@ -135,7 +167,7 @@ def validate_dsl(storyboard: dict, storyboard_dir: Path | None = None) -> dict:
         errors.append({"rule": "missing-scenes", "detail": "Storyboard must contain a non-empty 'scenes' list."})
         return {
             "valid": False,
-            "version": "1.0.2",
+            "version": "1.1.0",
             "safezone_profile": safezone_profile,
             "errors": errors,
             "warnings": warnings,
@@ -146,8 +178,15 @@ def validate_dsl(storyboard: dict, storyboard_dir: Path | None = None) -> dict:
 
     total_duration = 0.0
     for si, sc in enumerate(scenes):
+        if not isinstance(sc, dict):
+            errors.append({"rule": "invalid-scene-type", "scene": f"scene_{si + 1}",
+                           "detail": f"Scene #{si} must be a mapping/object, got {type(sc).__name__}."})
+            continue
         sid = sc.get("id", f"scene_{si + 1}")
-        dur = float(sc.get("duration", 0.0))
+        if "duration" in sc and not isinstance(sc["duration"], (int, float)):
+            errors.append({"rule": "invalid-duration-type", "scene": sid,
+                           "detail": f"Scene duration must be a number, got {sc['duration']!r}."})
+        dur = _safe_float(sc.get("duration", 0.0), 0.0)
         if dur <= 0:
             errors.append({"rule": "invalid-duration", "scene": sid, "detail": f"Scene duration ({dur}) must be > 0."})
             continue
@@ -161,6 +200,10 @@ def validate_dsl(storyboard: dict, storyboard_dir: Path | None = None) -> dict:
             errors.append({"rule": "unknown-transition", "scene": sid, "detail": f"Unsupported transition '{trans}'. Valid: {sorted(SUPPORTED_TRANSITIONS)}."})
 
         cam = sc.get("camera") or {}
+        if not isinstance(cam, dict):
+            errors.append({"rule": "invalid-camera-type", "scene": sid,
+                           "detail": f"`camera` must be a mapping/object, got {type(cam).__name__}."})
+            cam = {}
         if cam:
             easing = cam.get("easing", "ease_in_out")
             if easing not in SUPPORTED_EASINGS:
@@ -170,14 +213,18 @@ def validate_dsl(storyboard: dict, storyboard_dir: Path | None = None) -> dict:
                     rng = cam[k]
                     if not isinstance(rng, list) or len(rng) != 2:
                         errors.append({"rule": "invalid-camera-range", "scene": sid, "detail": f"`camera.{k}` must be a 2-element list [start, end]."})
-                    elif any(abs(float(v)) > 0.25 for v in rng):
+                    elif any(not isinstance(v, (int, float)) for v in rng):
+                        errors.append({"rule": "invalid-camera-range", "scene": sid, "detail": f"`camera.{k}` values must be numbers, got {rng!r}."})
+                    elif any(abs(float(v)) > 0.15 for v in rng):
                         warnings.append({"rule": "extreme-camera-pan", "scene": sid, "detail": f"`camera.{k}={rng}` exceeds recommended ±0.15 pan range."})
             if "zoom" in cam:
                 z = cam["zoom"]
                 if not isinstance(z, list) or len(z) != 2:
                     errors.append({"rule": "invalid-camera-range", "scene": sid, "detail": "`camera.zoom` must be a 2-element list [start, end]."})
-                elif any(float(v) < 0.85 or float(v) > 1.50 for v in z):
-                    warnings.append({"rule": "extreme-camera-zoom", "scene": sid, "detail": f"`camera.zoom={z}` outside comfortable [0.85, 1.50] range."})
+                elif any(not isinstance(v, (int, float)) for v in z):
+                    errors.append({"rule": "invalid-camera-range", "scene": sid, "detail": f"`camera.zoom` values must be numbers, got {z!r}."})
+                elif any(float(v) < 0.85 or float(v) > 1.45 for v in z):
+                    warnings.append({"rule": "extreme-camera-zoom", "scene": sid, "detail": f"`camera.zoom={z}` outside comfortable [0.85, 1.45] range."})
 
         layers = sc.get("layers", [])
         if not isinstance(layers, list) or not layers:
@@ -187,6 +234,10 @@ def validate_dsl(storyboard: dict, storyboard_dir: Path | None = None) -> dict:
         ui_boxes: list[tuple[int, str, tuple[float, float, float, float], float, float, bool]] = []
 
         for li, layer in enumerate(layers):
+            if not isinstance(layer, dict):
+                errors.append({"rule": "invalid-layer-type", "scene": sid, "layer": li,
+                               "detail": f"Layer #{li} must be a mapping/object, got {type(layer).__name__}."})
+                continue
             ltype = layer.get("type", "")
             if ltype not in SUPPORTED_LAYERS:
                 errors.append({"rule": "unknown-layer-type", "scene": sid, "layer": li, "detail": f"Unsupported layer type '{ltype}'."})
@@ -235,6 +286,21 @@ def validate_dsl(storyboard: dict, storyboard_dir: Path | None = None) -> dict:
                         warnings.append({"rule": "missing-image-asset", "scene": sid, "layer": li,
                                          "detail": f"Image asset '{src}' not found."})
 
+            # Timed world layers (actor / image) get the same window checks as UI layers
+            if ltype in ("actor_layer", "image_layer"):
+                for tfield in ("start", "end", "enter_duration", "exit_duration"):
+                    if tfield in layer and layer[tfield] is not None and not isinstance(layer[tfield], (int, float)):
+                        errors.append({"rule": "invalid-layer-timing-type", "scene": sid, "layer": li,
+                                       "detail": f"`{tfield}` must be a number of seconds, got {layer[tfield]!r}."})
+                a_start = _safe_float(layer.get("start", 0.0), 0.0)
+                a_end = _safe_float(layer["end"], dur) if layer.get("end") is not None else dur
+                if a_start < 0 or a_start >= dur:
+                    errors.append({"rule": "start-out-of-bounds", "scene": sid, "layer": li,
+                                   "detail": f"Layer start ({a_start}s) outside scene duration ({dur}s)."})
+                if a_end <= a_start:
+                    errors.append({"rule": "invalid-layer-window", "scene": sid, "layer": li,
+                                   "detail": f"Layer end ({a_end}s) must be > start ({a_start}s)."})
+
             # Always run non-geometric UI timing & animation checks even if coordinates fail
             if ltype in UI_LAYERS:
                 enter = layer.get("enter", "slide_up")
@@ -246,8 +312,12 @@ def validate_dsl(storyboard: dict, storyboard_dir: Path | None = None) -> dict:
                     errors.append({"rule": "unknown-exit-animation", "scene": sid, "layer": li,
                                    "detail": f"Unsupported exit animation '{exit_m}'. Valid: {sorted(SUPPORTED_UI_EXITS)}."})
 
-                start = float(layer.get("start", 0.0))
-                end = float(layer["end"]) if layer.get("end") is not None else dur
+                for tfield in ("start", "end"):
+                    if tfield in layer and layer[tfield] is not None and not isinstance(layer[tfield], (int, float)):
+                        errors.append({"rule": "invalid-layer-timing-type", "scene": sid, "layer": li,
+                                       "detail": f"`{tfield}` must be a number of seconds, got {layer[tfield]!r}."})
+                start = _safe_float(layer.get("start", 0.0), 0.0)
+                end = _safe_float(layer["end"], dur) if layer.get("end") is not None else dur
                 if start < 0 or start >= dur:
                     errors.append({"rule": "start-out-of-bounds", "scene": sid, "layer": li,
                                    "detail": f"Layer start ({start}s) outside scene duration ({dur}s)."})
@@ -255,7 +325,7 @@ def validate_dsl(storyboard: dict, storyboard_dir: Path | None = None) -> dict:
                     errors.append({"rule": "invalid-layer-window", "scene": sid, "layer": li,
                                    "detail": f"Layer end ({end}s) must be > start ({start}s)."})
 
-            # Coordinate validation — if invalid, explicitly report skipped geometric checks instead of silent skip!
+            # Coordinate validation: invalid layers report skipped geometric checks explicitly.
             coords_ok = _validate_normalized_coords(layer, sid, li, errors)
             if not coords_ok:
                 if ltype in UI_LAYERS:
@@ -279,8 +349,8 @@ def validate_dsl(storyboard: dict, storyboard_dir: Path | None = None) -> dict:
                 continue
 
             if ltype in UI_LAYERS:
-                start = float(layer.get("start", 0.0))
-                end = float(layer["end"]) if layer.get("end") is not None else dur
+                start = _safe_float(layer.get("start", 0.0), 0.0)
+                end = _safe_float(layer["end"], dur) if layer.get("end") is not None else dur
                 lay = measure_ui_layer_layout(layer, w, h)
                 box = (lay["x1"], lay["y1"], lay["x2"], lay["y2"])
                 ui_boxes.append((li, ltype, box, start, end, bool(layer.get("allow_overlap", False))))
@@ -315,7 +385,7 @@ def validate_dsl(storyboard: dict, storyboard_dir: Path | None = None) -> dict:
                     lb = SAFEZONE_LANDSCAPE
                     if x1 < lb["x1"] or x2 > lb["x2"] or y1 < lb["y1"] or y2 > lb["y2"]:
                         warnings.append({"rule": "canvas-bounds-overflow", "scene": sid, "layer": li,
-                                         "detail": f"`{ltype}` box ({x1:.2f}, {y1:.2f})-({x2:.2f}, {y2:.2f}) crosses {w}x{h} title-safe bounds [0.03..0.97]."})
+                                         "detail": f"`{ltype}` box ({x1:.2f}, {y1:.2f})-({x2:.2f}, {y2:.2f}) crosses {w}x{h} title-safe bounds [{lb['x1']:.2f}..{lb['x2']:.2f}]."})
 
         for i in range(len(ui_boxes)):
             idx_a, type_a, box_a, st_a, en_a, allow_a = ui_boxes[i]
@@ -339,7 +409,7 @@ def validate_dsl(storyboard: dict, storyboard_dir: Path | None = None) -> dict:
 
     return {
         "valid": len(errors) == 0,
-        "version": "1.0.2",
+        "version": "1.1.0",
         "dimensions": f"{w}x{h}",
         "fps": fps,
         "palette": pal,
