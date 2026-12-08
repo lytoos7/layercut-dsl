@@ -70,6 +70,7 @@ class LayerCutSVGCompiler:
         self.sb = storyboard
         self.storyboard_dir = storyboard_dir or Path(".")
         self.warnings: list[str] = []
+        self._haze_seq = 0
         self._asset_cache: dict[str, tuple[str, int, int] | None] = {}
         self.proxy_scale = max(0.2, min(1.0, float(proxy_scale)))
         self.palettes = load_palettes()
@@ -129,6 +130,31 @@ class LayerCutSVGCompiler:
                 result = None
         self._asset_cache[src] = result
         return result
+
+    def _masked_haze_els(self, uri: str, ix: float, iy: float, tw: float, th: float,
+                         fog_hex: str, opacity: float, flip: str = "") -> str:
+        """
+        Fog overlay masked by the image's own alpha channel, mirroring the
+        Pillow engine (which multiplies the fog alpha by the image alpha so
+        transparent cutouts stay invisible). The mask image is normalised to
+        white through an feColorMatrix filter so the mask luminance equals
+        the source alpha regardless of how dark the opaque pixels are.
+        """
+        self._haze_seq += 1
+        fid = f"haze_alpha_{self._haze_seq}"
+        mid = f"haze_mask_{self._haze_seq}"
+        return (
+            f'<defs>'
+            f'<filter id="{fid}" x="0%" y="0%" width="100%" height="100%">'
+            f'<feColorMatrix type="matrix" values="0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 1 0"/>'
+            f'</filter>'
+            f'<mask id="{mid}" maskUnits="userSpaceOnUse" x="{ix:.1f}" y="{iy:.1f}" width="{tw:.1f}" height="{th:.1f}">'
+            f'<image href="{uri}" x="{ix:.1f}" y="{iy:.1f}" width="{tw:.1f}" height="{th:.1f}" filter="url(#{fid})"{flip}/>'
+            f'</mask>'
+            f'</defs>'
+            f'<rect x="{ix:.1f}" y="{iy:.1f}" width="{tw:.1f}" height="{th:.1f}" fill="{fog_hex}" '
+            f'opacity="{opacity:.2f}" mask="url(#{mid})"/>'
+        )
 
     def _layer_motion(self, layer: dict[str, Any], local_t: float, dur: float, default_enter: str = "none") -> tuple[float, float, float, float]:
         """(dx, dy, opacity, scale) for enter/exit animations, mirroring the Pillow engine."""
@@ -229,7 +255,7 @@ class LayerCutSVGCompiler:
                 els = [f'<image href="{uri}" x="{ix:.1f}" y="{iy:.1f}" width="{tw:.1f}" height="{th:.1f}"{flip}/>']
                 if haze > 0.0:
                     fog = _haze_hex("haze_color", palette, haze=0.0)
-                    els.append(f'<rect x="{ix:.1f}" y="{iy:.1f}" width="{tw:.1f}" height="{th:.1f}" fill="{fog}" opacity="{min(0.65, haze):.2f}"/>')
+                    els.append(self._masked_haze_els(uri, ix, iy, tw, th, fog, min(0.65, haze), flip=flip))
                 return "".join(els)
 
         els = []
@@ -535,7 +561,7 @@ class LayerCutSVGCompiler:
                         haze = float(layer.get("haze", 0.0))
                         if haze > 0.0:
                             fog = _haze_hex("haze_color", palette, haze=0.0)
-                            els.append(f'<rect x="{ix:.1f}" y="{iy:.1f}" width="{tw:.1f}" height="{th:.1f}" fill="{fog}" opacity="{min(0.65, haze):.2f}"/>')
+                            els.append(self._masked_haze_els(uri, ix, iy, tw, th, fog, min(0.65, haze)))
                         body.append(f'<g transform="{tf}"><g transform="{motion_tf}" opacity="{m_op:.3f}">{"".join(els)}</g></g>')
 
             elif ltype == "actor_layer":
@@ -740,7 +766,13 @@ class LayerCutSVGCompiler:
             p = apply_easing(local_t / trans_dur, "ease_in_out")
             defs = pdefs + defs
             if trans == "crossfade":
-                body = f'<g opacity="{1.0 - p:.3f}">{pbody}</g><g opacity="{p:.3f}">{body}</g>'
+                # The previous scene already paints an opaque full-canvas
+                # background, so it must stay at full opacity and the new
+                # scene fades in over it. Fading both groups (1-p and p)
+                # would composite to alpha 1-p+p^2 under source-over —
+                # a 25% background leak at p=0.5 — instead of the Pillow
+                # engine's true linear blend.
+                body = f'<g>{pbody}</g><g opacity="{p:.3f}">{body}</g>'
             elif trans == "dip_to_black":
                 if p < 0.5:
                     body = f'{pbody}<rect width="{w}" height="{h}" fill="#000000" opacity="{p * 2.0:.3f}"/>'
@@ -784,5 +816,5 @@ def svg_feature_warnings(storyboard: dict[str, Any]) -> list[str]:
             if ltype == "ocean" and layer.get("waves", True):
                 notes.append("SVG backend: ocean shimmer bands are approximated (fewer, static-phase bands than the Pillow engine).")
             if ltype == "actor_layer" and (layer.get("src") or layer.get("sprites")):
-                notes.append("SVG backend: actor PNG sprites are embedded as <image> elements (no per-pixel haze masking).")
+                notes.append("SVG backend: actor PNG sprites are embedded as <image> elements; PNG haze is masked to the sprite alpha, matching the Pillow engine.")
     return list(dict.fromkeys(notes))

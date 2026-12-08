@@ -304,6 +304,50 @@ def build_ffmpeg_pipe_cmd(
     return cmd
 
 
+def _run_ffmpeg_pipe(cmd: list[str], frames) -> tuple[int, bool, str]:
+    """
+    Stream raw RGB frames into FFmpeg's stdin and collect its output.
+
+    Returns (returncode, broken_pipe, stderr_text). stderr is drained on a
+    background thread while frames are written: reading it only after all
+    frames are written deadlocks once FFmpeg fills the stderr pipe buffer.
+    A BrokenPipeError while writing means FFmpeg closed its input early
+    (e.g. `--audio-fit shortest` with a shorter audio track); feeding stops
+    cleanly and the caller decides based on the return code.
+    """
+    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
+    assert proc.stdin is not None
+    stderr_chunks: list[bytes] = []
+
+    def _drain_stderr():
+        try:
+            data = proc.stderr.read() if proc.stderr else b""
+            if data:
+                stderr_chunks.append(data)
+        except Exception:
+            pass
+
+    drain_thread = threading.Thread(target=_drain_stderr, daemon=True)
+    drain_thread.start()
+    broken_pipe = False
+    try:
+        for raw in frames:
+            try:
+                proc.stdin.write(raw)
+            except BrokenPipeError:
+                broken_pipe = True
+                break
+    finally:
+        try:
+            proc.stdin.close()
+        except BrokenPipeError:
+            broken_pipe = True
+    ret = proc.wait()
+    drain_thread.join(timeout=10)
+    stderr_out = b"".join(stderr_chunks).decode("utf-8", errors="ignore")
+    return ret, broken_pipe, stderr_out
+
+
 def save_compact_gif(frames: list[Image.Image], out_path: Path, fps: int, colors: int = 96, dither: bool = False):
     if not frames:
         raise ValueError("Cannot save GIF with zero frames.")
@@ -466,40 +510,8 @@ def main():
             renderer.width, renderer.height, renderer.fps, out_path,
             duration_s=renderer.total_duration, audio_path=audio_p, audio_fit=args.audio_fit, crf=args.crf,
         )
-        proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
-        assert proc.stdin is not None
-        # Drain stderr concurrently: reading it only after all frames are
-        # written deadlocks once FFmpeg fills the stderr pipe buffer.
-        stderr_chunks: list[bytes] = []
-
-        def _drain_stderr():
-            try:
-                data = proc.stderr.read() if proc.stderr else b""
-                if data:
-                    stderr_chunks.append(data)
-            except Exception:
-                pass
-
-        drain_thread = threading.Thread(target=_drain_stderr, daemon=True)
-        drain_thread.start()
-        broken_pipe = False
-        try:
-            for _, raw in iter_rendered_frames_bytes(storyboard, sb_path.parent, args.proxy, args.show_safezone, workers, renderer, backend=backend):
-                try:
-                    proc.stdin.write(raw)
-                except BrokenPipeError:
-                    # FFmpeg exited early (e.g. --audio-fit shortest with a
-                    # short audio track); stop feeding it instead of crashing.
-                    broken_pipe = True
-                    break
-        finally:
-            try:
-                proc.stdin.close()
-            except BrokenPipeError:
-                broken_pipe = True
-        ret = proc.wait()
-        drain_thread.join(timeout=10)
-        stderr_out = b"".join(stderr_chunks).decode("utf-8", errors="ignore")
+        frames = (raw for _, raw in iter_rendered_frames_bytes(storyboard, sb_path.parent, args.proxy, args.show_safezone, workers, renderer, backend=backend))
+        ret, broken_pipe, stderr_out = _run_ffmpeg_pipe(cmd, frames)
         if ret != 0:
             print(f"FFmpeg failed (exit {ret}):\n{stderr_out[-800:]}", file=sys.stderr)
             sys.exit(ret)

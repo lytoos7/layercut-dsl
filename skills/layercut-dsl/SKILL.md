@@ -49,13 +49,17 @@ pip install -r requirements.txt
    # Fast 40% proxy animated GIF (works without FFmpeg!)
    python3 scripts/render_layercut.py storyboard.yaml --out preview.gif --proxy 0.4 --gif-stride 2 --workers 2
 
-   # Full 1080x1920 H.264 MP4 + audio + cue sheet (--backend pillow [default] | resvg | auto)
-   python3 scripts/render_layercut.py storyboard.yaml --out final_doc.mp4 --backend auto --audio narration.mp3 --audio-fit pad --workers 4 --cue-sheet sfx_cues.json
+   # Full 1080x1920 H.264 MP4 + audio + cue sheet — final renders use
+   # --backend pillow, the reference output (see SVG Backend Notes below).
+   # Reserve --backend resvg / auto for explicit vector workflows only:
+   # `auto` prefers the approximated SVG backend whenever a rasterizer is
+   # installed, so it must not be used for final MP4 deliverables.
+   python3 scripts/render_layercut.py storyboard.yaml --out final_doc.mp4 --backend pillow --audio narration.mp3 --audio-fit pad --workers 4 --cue-sheet sfx_cues.json
    ```
 
 ## SVG Backend Notes (read before using `--backend resvg` / `auto`)
 
 - The SVG compiler supports the same layer set as the Pillow engine, including `image_layer` and actor PNG `src`/`sprites` (embedded as self-contained `<image>` data URIs), scene transitions (`crossfade`, `wipe_left`, `wipe_up`, `dip_to_black`), and UI/world `enter`/`exit` animations (including `pop`).
-- SVG output is a vector approximation of the Pillow raster: procedural details (e.g. ocean shimmer bands, temple carving detail) are simplified, and `image_layer` haze is a flat overlay tint. The CLI prints `[SVG NOTE]` lines for storyboard features that are approximated — nothing is dropped silently.
+- SVG output is a vector approximation of the Pillow raster: procedural details (e.g. ocean shimmer bands, temple carving detail) are simplified. PNG haze on `image_layer` and actor sprites is masked to the image's own alpha channel, matching the Pillow engine. The CLI prints `[SVG NOTE]` lines for storyboard features that are approximated — nothing is dropped silently.
 - Rasterization prefers the in-process **CairoSVG** renderer when installed (`pip install cairosvg`, no per-frame subprocess). Without it, each frame costs one external `resvg` subprocess, which is much slower on long clips.
 - For final MP4 renders where pixel fidelity matters, `--backend pillow` (the default) is the reference output.

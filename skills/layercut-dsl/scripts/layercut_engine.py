@@ -15,21 +15,53 @@ Performance architecture (v1.0.1):
 import json
 import math
 import random
+import site
 import sys
+import sysconfig
 from pathlib import Path
 from typing import Any
 
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
 
 
-def _resolve_palettes_path() -> Path:
-    """Locate palettes.json in the repo/skill layout or a pip installation."""
+def _palettes_candidates() -> list[Path]:
+    """Every location palettes.json may live in, in priority order.
+
+    Covers the repo / Agent Skill layout, a regular `pip install .`
+    (data-files land under the installation prefix / sysconfig data path),
+    and `pip install --user .` / `--target` style installs, where pip
+    places data files under `site.getuserbase()` instead of `sys.prefix`.
+    """
     here = Path(__file__).resolve().parent
     candidates = [
         here.parent / "references" / "palettes.json",   # repo / Agent Skill layout
         here / "palettes.json",                          # bundled next to the module
         Path(sys.prefix) / "layercut_dsl" / "palettes.json",  # pip data-files layout
     ]
+    try:
+        candidates.append(Path(sysconfig.get_path("data")) / "layercut_dsl" / "palettes.json")
+    except Exception:
+        pass
+    try:
+        user_base = site.getuserbase()
+        if user_base:
+            candidates.append(Path(user_base) / "layercut_dsl" / "palettes.json")
+    except Exception:
+        pass
+    # De-duplicate while preserving priority order.
+    seen: set[str] = set()
+    unique: list[Path] = []
+    for cand in candidates:
+        key = str(cand)
+        if key not in seen:
+            seen.add(key)
+            unique.append(cand)
+    return unique
+
+
+def _resolve_palettes_path() -> Path:
+    """Locate palettes.json in the repo/skill layout or a pip installation."""
+    candidates = _palettes_candidates()
     for cand in candidates:
         if cand.exists():
             return cand
@@ -282,7 +314,14 @@ def measure_ui_layer_layout(layer: dict[str, Any], width: int, height: int) -> d
 
         pad_x = max(16, int(round(28 * scale)))
         pad_y = max(14, int(round(24 * scale)))
-        box_w = min(width * 0.94, block_w + pad_x * 2)
+        raw_box_w = block_w + pad_x * 2
+        box_w = min(width * 0.94, raw_box_w)
+        # Horizontal overflow must be judged BEFORE the clamp: once box_w is
+        # clamped to 94% of the canvas, `box_w > width` can never be true, so
+        # an unbreakable word wider than the box used to pass silently. The
+        # content overflows whenever the unclamped width exceeds the box the
+        # text will actually be drawn into.
+        title_h_overflows = raw_box_w > box_w + 0.5
         box_h = block_h + pad_y * 2
         anchor = layer.get("anchor", DEFAULT_ANCHOR["title_card"])
         cx, cy = resolve_anchor_center(float(layer.get("x", 0.44 if height > width else 0.50)) * width,
@@ -295,7 +334,7 @@ def measure_ui_layer_layout(layer: dict[str, Any], width: int, height: int) -> d
             "k_font": k_font, "t_font": t_font, "s_font": s_font,
             "t_lines": t_lines, "s_lines": s_lines, "t_lh": t_lh, "s_lh": s_lh,
             "eff_font_px": eff_t_size, "base_font_px": base_t_size,
-            "overflows": title_overflows or box_w > width or box_h > height,
+            "overflows": title_overflows or title_h_overflows or box_h > height,
         }
 
     if ltype == "lower_third":

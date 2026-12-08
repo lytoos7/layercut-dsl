@@ -455,5 +455,300 @@ class TestAuditRegressionFixes(unittest.TestCase):
         self.assertNotIn('fill="#000000"', svg_late)
 
 
+class TestAuditRound2Fixes(unittest.TestCase):
+    """Regression tests for the round-2 external audit findings (M1-M6)."""
+
+    # ---- M1: pip install --user palette resolution -------------------------
+    def test_r2_palettes_candidates_include_user_base_and_sysconfig_data(self):
+        with tempfile.TemporaryDirectory() as td:
+            with mock.patch.object(engine.site, "getuserbase", return_value=td):
+                cands = [str(c) for c in engine._palettes_candidates()]
+            self.assertIn(str(Path(td) / "layercut_dsl" / "palettes.json"), cands)
+
+    def test_r2_resolve_palettes_path_falls_back_to_user_base(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            fake_scripts = root / "site-packages"
+            fake_scripts.mkdir()
+            user_base = root / "userbase"
+            pal_dir = user_base / "layercut_dsl"
+            pal_dir.mkdir(parents=True)
+            pal_file = pal_dir / "palettes.json"
+            pal_file.write_text((ROOT / "skills/layercut-dsl/references/palettes.json").read_text(encoding="utf-8"), encoding="utf-8")
+            with mock.patch.object(engine, "__file__", str(fake_scripts / "layercut_engine.py")), \
+                    mock.patch.object(sys, "prefix", str(root / "prefix")), \
+                    mock.patch.object(engine.sysconfig, "get_path", return_value=str(root / "data")), \
+                    mock.patch.object(engine.site, "getuserbase", return_value=str(user_base)):
+                self.assertEqual(engine._resolve_palettes_path(), pal_file)
+
+    # ---- M2: SVG crossfade must not dip to 75% alpha -----------------------
+    def test_r2_svg_crossfade_keeps_previous_scene_fully_opaque(self):
+        sb = {
+            "width": 540, "height": 960, "fps": 12, "palette": "desert-amber",
+            "scenes": [
+                {"id": "s1", "duration": 2.0, "layers": [{"type": "sky_gradient"}]},
+                {"id": "s2", "duration": 2.0, "transition": "crossfade",
+                 "layers": [{"type": "sky_gradient"}]},
+            ],
+        }
+        comp = svgcomp.LayerCutSVGCompiler(sb)
+        svg_mid = comp.compile_frame_svg(25)  # inside the crossfade window
+        ET.fromstring(svg_mid)
+        # Exactly one fading group (the incoming scene); the previous scene
+        # is emitted as a plain <g> at full opacity, like Pillow's blend.
+        self.assertEqual(svg_mid.count("<g opacity="), 1)
+        self.assertIn("<g><rect", svg_mid)
+
+    # ---- M3: SVG haze must be masked to the image alpha --------------------
+    def _half_transparent_plate(self, td: str) -> Path:
+        plate = Path(td) / "plate.png"
+        img = Image.new("RGBA", (80, 80), (200, 40, 30, 255))
+        alpha = img.split()[3]
+        alpha.paste(0, (40, 0, 80, 80))
+        img.putalpha(alpha)
+        img.save(plate)
+        return plate
+
+    def test_r2_svg_image_layer_haze_is_alpha_masked(self):
+        with tempfile.TemporaryDirectory() as td:
+            self._half_transparent_plate(td)
+            sb = {
+                "width": 540, "height": 960, "fps": 12, "palette": "desert-amber",
+                "scenes": [{"id": "s1", "duration": 2.0, "layers": [
+                    {"type": "sky_gradient"},
+                    {"type": "image_layer", "src": "plate.png", "x": 0.5, "y": 0.5, "w": 0.4, "haze": 0.4},
+                ]}],
+            }
+            comp = svgcomp.LayerCutSVGCompiler(sb, storyboard_dir=Path(td))
+            svg = comp.compile_frame_svg(6)
+            ET.fromstring(svg)
+            self.assertIn("<mask", svg)
+            self.assertIn('mask="url(#haze_mask_', svg)
+
+    def test_r2_svg_actor_sprite_haze_is_alpha_masked(self):
+        with tempfile.TemporaryDirectory() as td:
+            self._half_transparent_plate(td)
+            sb = {
+                "width": 540, "height": 960, "fps": 12, "palette": "desert-amber",
+                "scenes": [{"id": "s1", "duration": 2.0, "layers": [
+                    {"type": "sky_gradient"},
+                    {"type": "actor_layer", "src": "plate.png", "x": 0.4, "y": 0.8, "haze": 0.5},
+                ]}],
+            }
+            comp = svgcomp.LayerCutSVGCompiler(sb, storyboard_dir=Path(td))
+            svg = comp.compile_frame_svg(6)
+            ET.fromstring(svg)
+            self.assertIn("<mask", svg)
+            self.assertIn('mask="url(#haze_mask_', svg)
+
+    # ---- M4: SKILL.md final render must use the reference backend ----------
+    def test_r2_skill_md_final_render_uses_pillow_backend(self):
+        text = (ROOT / "skills/layercut-dsl/SKILL.md").read_text(encoding="utf-8")
+        final_lines = [ln for ln in text.splitlines() if "final_doc.mp4" in ln and "render_layercut" in ln]
+        self.assertTrue(final_lines, "final MP4 command not found in SKILL.md")
+        for ln in final_lines:
+            self.assertIn("--backend pillow", ln)
+            self.assertNotIn("--backend auto", ln)
+
+    # ---- M5: validator gaps -------------------------------------------------
+    def test_r2_validator_checks_image_layer_enter_exit_values(self):
+        with tempfile.TemporaryDirectory() as td:
+            self._half_transparent_plate(td)
+            sb = {
+                "width": 1080, "height": 1920, "fps": 24, "palette": "nusantara-gold",
+                "scenes": [{"id": "s1", "duration": 3.0, "layers": [
+                    {"type": "image_layer", "src": "plate.png", "enter": "bogus_enter", "exit": "bogus_exit"},
+                ]}],
+            }
+            rep = validator.validate_dsl(sb, storyboard_dir=Path(td))
+            self.assertFalse(rep["valid"])
+            rules = {e["rule"] for e in rep["errors"]}
+            self.assertIn("unknown-enter-animation", rules)
+            self.assertIn("unknown-exit-animation", rules)
+
+    def test_r2_validator_checks_all_timing_field_types_and_ranges(self):
+        base = {"width": 1080, "height": 1920, "fps": 24, "palette": "nusantara-gold"}
+        # UI layer: enter_duration wrong type, exit_duration negative
+        sb = json.loads(json.dumps(base))
+        sb["scenes"] = [{"id": "s1", "duration": 3.0, "layers": [
+            {"type": "caption_bar", "x": 0.43, "y": 0.5, "text": "Hi",
+             "enter_duration": "fast", "exit_duration": -0.5}]}]
+        rules = {e["rule"] for e in validator.validate_dsl(sb)["errors"]}
+        self.assertIn("invalid-layer-timing-type", rules)
+        self.assertIn("invalid-layer-timing-range", rules)
+        # World layer: negative enter_duration
+        sb2 = json.loads(json.dumps(base))
+        sb2["scenes"] = [{"id": "s1", "duration": 3.0, "layers": [
+            {"type": "actor_layer", "variant": "traveler", "enter_duration": -1.0}]}]
+        rules2 = {e["rule"] for e in validator.validate_dsl(sb2)["errors"]}
+        self.assertIn("invalid-layer-timing-range", rules2)
+        # Scene: transition_duration wrong type / non-positive / bool
+        for bad_td, rule in (("slow", "invalid-transition-duration-type"),
+                             (0, "invalid-transition-duration"),
+                             (True, "invalid-transition-duration-type")):
+            sb3 = json.loads(json.dumps(base))
+            sb3["scenes"] = [{"id": "s1", "duration": 3.0, "transition": "crossfade",
+                               "transition_duration": bad_td,
+                               "layers": [{"type": "sky_gradient"}]}]
+            rules3 = {e["rule"] for e in validator.validate_dsl(sb3)["errors"]}
+            self.assertIn(rule, rules3, f"transition_duration={bad_td!r}")
+
+    def test_r2_validator_safezone_left_and_canvas_overflow(self):
+        sb = {
+            "width": 1080, "height": 1920, "fps": 24, "palette": "nusantara-gold",
+            "scenes": [{"id": "s1", "duration": 3.0, "layers": [
+                {"type": "sky_gradient"},
+                # Top-region box hanging off the left canvas edge (y2 <= 0.42
+                # used to skip every horizontal check for this box)
+                {"type": "caption_bar", "x": 0.02, "y": 0.20, "w": 0.30, "h": 0.10, "text": "Off left"},
+                # Top-region box hanging off the right canvas edge
+                {"type": "caption_bar", "x": 0.98, "y": 0.20, "w": 0.30, "h": 0.10, "text": "Off right", "start": 1.0, "end": 2.0},
+                # Lower box crossing the left HUD limit
+                {"type": "caption_bar", "x": 0.10, "y": 0.55, "w": 0.20, "h": 0.12, "text": "HUD left", "start": 2.0, "end": 3.0},
+            ]}],
+        }
+        warn_rules = [w["rule"] for w in validator.validate_dsl(sb)["warnings"]]
+        self.assertIn("canvas-left-overflow", warn_rules)
+        self.assertIn("canvas-right-overflow", warn_rules)
+        self.assertIn("safezone-left-overlap", warn_rules)
+
+    def test_r2_title_card_unbreakable_word_reports_overflow(self):
+        wide = engine.measure_ui_layer_layout(
+            {"type": "title_card", "title": "X" * 60}, 540, 960)
+        self.assertTrue(wide["overflows"])
+        narrow = engine.measure_ui_layer_layout(
+            {"type": "title_card", "title": "Halo"}, 540, 960)
+        self.assertFalse(narrow["overflows"])
+
+    # ---- M6: v1.1.0 behaviour coverage --------------------------------------
+    def test_r2_spawn_context_workers_render_frames(self):
+        import multiprocessing as mp
+        from concurrent.futures import ProcessPoolExecutor
+        if sys.platform == "win32":
+            self.skipTest("spawn pool under the unittest __main__ is exercised on macOS/Linux CI")
+        sb = {
+            "width": 540, "height": 960, "fps": 4, "palette": "desert-amber",
+            "scenes": [{"id": "s1", "duration": 1.0, "layers": [{"type": "sky_gradient"}]}],
+        }
+        ctx = mp.get_context("spawn")
+        with ProcessPoolExecutor(max_workers=1, mp_context=ctx,
+                                 initializer=cli._init_worker,
+                                 initargs=(sb, ".", 0.5, False, "pillow")) as pool:
+            results = list(pool.map(cli._render_chunk_bytes, [[0, 1]]))
+        self.assertEqual([idx for idx, _ in results[0]], [0, 1])
+        local = engine.LayerCutRenderer(sb, proxy_scale=0.5)
+        self.assertEqual(results[0][0][1], local.render_frame(0).tobytes())
+        self.assertEqual(results[0][1][1], local.render_frame(1).tobytes())
+
+    def test_r2_ffmpeg_pipe_cmd_audio_fit_modes(self):
+        shortest = cli.build_ffmpeg_pipe_cmd(270, 480, 12, Path("o.mp4"), duration_s=2.0,
+                                             audio_path=Path("a.wav"), audio_fit="shortest")
+        self.assertIn("-shortest", shortest)
+        self.assertNotIn("apad", " ".join(shortest))
+        pad = cli.build_ffmpeg_pipe_cmd(270, 480, 12, Path("o.mp4"), duration_s=2.0,
+                                        audio_path=Path("a.wav"), audio_fit="pad")
+        self.assertIn("apad", " ".join(pad))
+
+    def test_r2_ffmpeg_pipe_broken_pipe_and_stderr_drain(self):
+        import io as _io
+
+        class _BrokenStdin:
+            def write(self, data):
+                raise BrokenPipeError("ffmpeg closed stdin")
+            def close(self):
+                pass
+
+        class _OkStdin:
+            def __init__(self):
+                self.buf = bytearray()
+            def write(self, data):
+                self.buf.extend(data)
+                return len(data)
+            def close(self):
+                pass
+
+        class _FakeProc:
+            def __init__(self, stdin):
+                self.stdin = stdin
+                self.stderr = _io.BytesIO(b"ffmpeg log line")
+            def wait(self):
+                return 0
+
+        broken = _FakeProc(_BrokenStdin())
+        with mock.patch.object(cli.subprocess, "Popen", return_value=broken):
+            ret, was_broken, err = cli._run_ffmpeg_pipe(["ffmpeg"], [b"f0", b"f1"])
+        self.assertEqual(ret, 0)
+        self.assertTrue(was_broken)
+        self.assertIn("ffmpeg log line", err)
+
+        ok = _FakeProc(_OkStdin())
+        with mock.patch.object(cli.subprocess, "Popen", return_value=ok):
+            ret, was_broken, err = cli._run_ffmpeg_pipe(["ffmpeg"], [b"f0", b"f1"])
+        self.assertEqual(ret, 0)
+        self.assertFalse(was_broken)
+        self.assertEqual(bytes(ok.stdin.buf), b"f0f1")
+        self.assertIn("ffmpeg log line", err)
+
+    def test_r2_rasterize_svg_via_cairosvg_and_resvg_binary(self):
+        import io as _io
+        import os as _os
+        import types as _types
+        buf = _io.BytesIO()
+        Image.new("RGB", (8, 6), (10, 20, 30)).save(buf, format="PNG")
+        fake_cairo = _types.SimpleNamespace(
+            svg2png=lambda bytestring, output_width, output_height: buf.getvalue())
+        with mock.patch.object(cli, "_get_cairosvg", return_value=fake_cairo):
+            img = cli.rasterize_svg_via_resvg("<svg/>", 8, 6)
+        self.assertEqual(img.size, (8, 6))
+        self.assertEqual(img.mode, "RGB")
+
+        if _os.name == "nt":
+            self.skipTest("fake resvg shell script requires a POSIX host")
+        with tempfile.TemporaryDirectory() as td:
+            script = Path(td) / "resvg"
+            script.write_text(
+                f"#!{sys.executable}\n"
+                "import sys\n"
+                "from PIL import Image\n"
+                "w = int(sys.argv[sys.argv.index('--width') + 1])\n"
+                "h = int(sys.argv[sys.argv.index('--height') + 1])\n"
+                "Image.new('RGB', (w, h), (1, 2, 3)).save(sys.argv[2])\n",
+                encoding="utf-8")
+            script.chmod(0o755)
+            with mock.patch.object(cli, "_get_cairosvg", return_value=None), \
+                    mock.patch.object(cli.shutil, "which", return_value=str(script)):
+                img = cli.rasterize_svg_via_resvg("<svg/>", 10, 7)
+            self.assertEqual(img.size, (10, 7))
+
+    def test_r2_cli_mp4_audio_fit_shortest_end_to_end(self):
+        import shutil as _shutil
+        import wave as _wave
+        if not _shutil.which("ffmpeg"):
+            self.skipTest("ffmpeg not installed on host")
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            sb = {
+                "width": 560, "height": 960, "fps": 6, "palette": "desert-amber",
+                "scenes": [{"id": "s1", "duration": 1.5, "layers": [{"type": "sky_gradient"}]}],
+            }
+            sb_path = td_p / "sb.json"
+            sb_path.write_text(json.dumps(sb), encoding="utf-8")
+            wav_path = td_p / "short.wav"
+            with _wave.open(str(wav_path), "wb") as wf:
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(8000)
+                wf.writeframes(b"\x00\x00" * 2400)  # 0.3s of silence
+            out_mp4 = td_p / "out.mp4"
+            proc = subprocess.run(
+                [sys.executable, str(SCRIPTS_DIR / "render_layercut.py"), str(sb_path),
+                 "--proxy", "0.25", "--audio", str(wav_path), "--audio-fit", "shortest",
+                 "--out", str(out_mp4)],
+                capture_output=True, text=True)
+            self.assertEqual(proc.returncode, 0, proc.stderr[-500:])
+            self.assertTrue(out_mp4.exists())
+            self.assertGreater(out_mp4.stat().st_size, 0)
+
+
 if __name__ == "__main__":
     unittest.main()

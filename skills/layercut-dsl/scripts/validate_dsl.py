@@ -115,6 +115,12 @@ def _validate_normalized_coords(layer: dict, sid: str, li: int, errors: list[dic
     return ok
 
 
+def _is_number(value) -> bool:
+    """True for real numeric values; bool is rejected even though it is an
+    int subclass, because `float(True)` would otherwise smuggle it through."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
 def _safe_float(value, default: float) -> float:
     try:
         return float(value)
@@ -198,6 +204,17 @@ def validate_dsl(storyboard: dict, storyboard_dir: Path | None = None) -> dict:
         trans = sc.get("transition", "cut")
         if trans not in SUPPORTED_TRANSITIONS:
             errors.append({"rule": "unknown-transition", "scene": sid, "detail": f"Unsupported transition '{trans}'. Valid: {sorted(SUPPORTED_TRANSITIONS)}."})
+
+        # The engine calls float() on transition_duration at render time, so
+        # a non-numeric or non-positive value must fail here, not mid-render.
+        if "transition_duration" in sc and sc["transition_duration"] is not None:
+            td = sc["transition_duration"]
+            if not _is_number(td):
+                errors.append({"rule": "invalid-transition-duration-type", "scene": sid,
+                               "detail": f"`transition_duration` must be a number of seconds, got {td!r}."})
+            elif float(td) <= 0:
+                errors.append({"rule": "invalid-transition-duration", "scene": sid,
+                               "detail": f"`transition_duration` must be > 0 seconds, got {td!r}."})
 
         cam = sc.get("camera") or {}
         if not isinstance(cam, dict):
@@ -289,9 +306,24 @@ def validate_dsl(storyboard: dict, storyboard_dir: Path | None = None) -> dict:
             # Timed world layers (actor / image) get the same window checks as UI layers
             if ltype in ("actor_layer", "image_layer"):
                 for tfield in ("start", "end", "enter_duration", "exit_duration"):
-                    if tfield in layer and layer[tfield] is not None and not isinstance(layer[tfield], (int, float)):
+                    if tfield in layer and layer[tfield] is not None and not _is_number(layer[tfield]):
                         errors.append({"rule": "invalid-layer-timing-type", "scene": sid, "layer": li,
                                        "detail": f"`{tfield}` must be a number of seconds, got {layer[tfield]!r}."})
+                for tfield in ("enter_duration", "exit_duration"):
+                    if tfield in layer and _is_number(layer[tfield]) and float(layer[tfield]) < 0:
+                        errors.append({"rule": "invalid-layer-timing-range", "scene": sid, "layer": li,
+                                       "detail": f"`{tfield}` must be >= 0 seconds, got {layer[tfield]!r}."})
+                if ltype == "image_layer":
+                    # image_layer honours enter/exit in both engines; a typo
+                    # must fail validation instead of silently not animating.
+                    img_enter = layer.get("enter", "none")
+                    if img_enter not in SUPPORTED_UI_ENTERS:
+                        errors.append({"rule": "unknown-enter-animation", "scene": sid, "layer": li,
+                                       "detail": f"Unsupported enter animation '{img_enter}'. Valid: {sorted(SUPPORTED_UI_ENTERS)}."})
+                    img_exit = layer.get("exit", "none")
+                    if img_exit not in SUPPORTED_UI_EXITS:
+                        errors.append({"rule": "unknown-exit-animation", "scene": sid, "layer": li,
+                                       "detail": f"Unsupported exit animation '{img_exit}'. Valid: {sorted(SUPPORTED_UI_EXITS)}."})
                 a_start = _safe_float(layer.get("start", 0.0), 0.0)
                 a_end = _safe_float(layer["end"], dur) if layer.get("end") is not None else dur
                 if a_start < 0 or a_start >= dur:
@@ -312,10 +344,14 @@ def validate_dsl(storyboard: dict, storyboard_dir: Path | None = None) -> dict:
                     errors.append({"rule": "unknown-exit-animation", "scene": sid, "layer": li,
                                    "detail": f"Unsupported exit animation '{exit_m}'. Valid: {sorted(SUPPORTED_UI_EXITS)}."})
 
-                for tfield in ("start", "end"):
-                    if tfield in layer and layer[tfield] is not None and not isinstance(layer[tfield], (int, float)):
+                for tfield in ("start", "end", "enter_duration", "exit_duration"):
+                    if tfield in layer and layer[tfield] is not None and not _is_number(layer[tfield]):
                         errors.append({"rule": "invalid-layer-timing-type", "scene": sid, "layer": li,
                                        "detail": f"`{tfield}` must be a number of seconds, got {layer[tfield]!r}."})
+                for tfield in ("enter_duration", "exit_duration"):
+                    if tfield in layer and _is_number(layer[tfield]) and float(layer[tfield]) < 0:
+                        errors.append({"rule": "invalid-layer-timing-range", "scene": sid, "layer": li,
+                                       "detail": f"`{tfield}` must be >= 0 seconds, got {layer[tfield]!r}."})
                 start = _safe_float(layer.get("start", 0.0), 0.0)
                 end = _safe_float(layer["end"], dur) if layer.get("end") is not None else dur
                 if start < 0 or start >= dur:
@@ -360,7 +396,7 @@ def validate_dsl(storyboard: dict, storyboard_dir: Path | None = None) -> dict:
                         "rule": "ui-text-overflow",
                         "scene": sid,
                         "layer": li,
-                        "detail": f"`{ltype}` text overflows box height even after auto-fit ({lay['eff_font_px']}px). Increase `h` or shorten copy.",
+                        "detail": f"`{ltype}` text overflows its box even after auto-fit ({lay['eff_font_px']}px). Increase `h`/`max_width` or shorten copy.",
                     })
                 if lay["eff_font_px"] < min_readable_px:
                     warnings.append({
@@ -381,6 +417,18 @@ def validate_dsl(storyboard: dict, storyboard_dir: Path | None = None) -> dict:
                     if x2 > SAFEZONE_9_16["x2"] + 0.02 and y2 > 0.42:
                         warnings.append({"rule": "safezone-right-overlap", "scene": sid, "layer": li,
                                          "detail": f"`{ltype}` right edge extends to x={x2:.2f} (> {SAFEZONE_9_16['x2']:.2f} right action rail)."})
+                    if x1 < SAFEZONE_9_16["x1"] - 0.02 and y2 > 0.42:
+                        warnings.append({"rule": "safezone-left-overlap", "scene": sid, "layer": li,
+                                         "detail": f"`{ltype}` left edge starts at x={x1:.2f} (< {SAFEZONE_9_16['x1']:.2f} left HUD limit)."})
+                    # Canvas-edge overflow is checked at every height: a box
+                    # hanging off the canvas is wrong even in the top region
+                    # that the HUD rail checks above deliberately tolerate.
+                    if x1 < -0.001:
+                        warnings.append({"rule": "canvas-left-overflow", "scene": sid, "layer": li,
+                                         "detail": f"`{ltype}` left edge starts off-canvas at x={x1:.2f} (< 0.00)."})
+                    if x2 > 1.001:
+                        warnings.append({"rule": "canvas-right-overflow", "scene": sid, "layer": li,
+                                         "detail": f"`{ltype}` right edge extends off-canvas to x={x2:.2f} (> 1.00)."})
                 else:
                     lb = SAFEZONE_LANDSCAPE
                     if x1 < lb["x1"] or x2 > lb["x2"] or y1 < lb["y1"] or y2 > lb["y2"]:
