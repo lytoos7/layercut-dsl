@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-layercut_engine.py (v1.1.1): High-speed zero-browser 2.5D flat cinematic
+layercut_engine.py (v1.1.2): High-speed zero-browser 2.5D flat cinematic
 illustration & parallax rendering engine built on Python 3.10+ and Pillow.
 
 Performance architecture (v1.0.1):
@@ -681,7 +681,10 @@ def render_architecture_plate(
     elif variant == "skyline":
         x = 0.0
         while x < pw:
-            bw = rng.uniform(55, 135) * sc
+            # Step floor: a non-positive `scale` would make bw <= 0 and
+            # this loop would never advance (defence in depth; the
+            # validator also rejects scale <= 0).
+            bw = max(8.0, rng.uniform(55, 135) * sc)
             bh = rng.uniform(110, 390) * sc
             d.rectangle([x, base_y - bh, x + bw - 4 * sc, ph], fill=col)
             win_w, win_h = max(4, int(8 * sc)), max(5, int(10 * sc))

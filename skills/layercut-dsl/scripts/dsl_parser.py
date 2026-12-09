@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-dsl_parser.py (v1.1.1): Zero-dependency YAML & JSON storyboard loader for LayerCut DSL.
+dsl_parser.py (v1.1.2): Zero-dependency YAML & JSON storyboard loader for LayerCut DSL.
 Uses PyYAML automatically if installed; otherwise uses a clean built-in parser
 supporting nested mappings, sequences, inline arrays [a, b], quoted strings,
 booleans, numbers, null, and # comments.
@@ -320,31 +320,38 @@ def dump_yaml_stdlib(obj: Any, indent: int = 0) -> str:
                 lines.append(f"{sp}{k}: {fmt_scalar(v)}")
         return "\n".join(lines)
 
+    def emit_map_entry(lines: list[str], prefix: str, k: Any, v: Any) -> None:
+        """Append one `key: value` line (or block) for a mapping inside a list.
+
+        Empty containers must be emitted as `{}` / `[]`: routing them
+        through fmt_scalar would quote them into the *strings* "{}" / "[]"
+        and corrupt the value on re-parse.
+        """
+        if isinstance(v, list) and all(not isinstance(x, (dict, list)) for x in v):
+            inline = "[" + ", ".join(fmt_scalar(x) for x in v) + "]"
+            lines.append(f"{prefix}{k}: {inline}")
+        elif isinstance(v, (dict, list)) and v:
+            lines.append(f"{prefix}{k}:")
+            lines.append(dump_yaml_stdlib(v, indent + 4))
+        elif isinstance(v, list):
+            lines.append(f"{prefix}{k}: []")
+        elif isinstance(v, dict):
+            lines.append(f"{prefix}{k}: {{}}")
+        else:
+            lines.append(f"{prefix}{k}: {fmt_scalar(v)}")
+
     if isinstance(obj, list):
         lines = []
         for item in obj:
             if isinstance(item, dict) and item:
                 keys = list(item.keys())
-                first_k = keys[0]
-                first_v = item[first_k]
-                if isinstance(first_v, list) and all(not isinstance(x, (dict, list)) for x in first_v):
-                    inline = "[" + ", ".join(fmt_scalar(x) for x in first_v) + "]"
-                    lines.append(f"{sp}- {first_k}: {inline}")
-                elif isinstance(first_v, (dict, list)) and first_v:
-                    lines.append(f"{sp}- {first_k}:")
-                    lines.append(dump_yaml_stdlib(first_v, indent + 4))
-                else:
-                    lines.append(f"{sp}- {first_k}: {fmt_scalar(first_v)}")
+                emit_map_entry(lines, f"{sp}- ", keys[0], item[keys[0]])
                 for k in keys[1:]:
-                    v = item[k]
-                    if isinstance(v, list) and all(not isinstance(x, (dict, list)) for x in v):
-                        inline = "[" + ", ".join(fmt_scalar(x) for x in v) + "]"
-                        lines.append(f"{sp}  {k}: {inline}")
-                    elif isinstance(v, (dict, list)) and v:
-                        lines.append(f"{sp}  {k}:")
-                        lines.append(dump_yaml_stdlib(v, indent + 4))
-                    else:
-                        lines.append(f"{sp}  {k}: {fmt_scalar(v)}")
+                    emit_map_entry(lines, f"{sp}  ", k, item[k])
+            elif isinstance(item, dict):
+                lines.append(f"{sp}- {{}}")
+            elif isinstance(item, list) and not item:
+                lines.append(f"{sp}- []")
             else:
                 lines.append(f"{sp}- {fmt_scalar(item)}")
         return "\n".join(lines)

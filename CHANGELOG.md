@@ -5,6 +5,19 @@ All notable changes to `layercut-dsl` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.2] - 2026-12-09
+
+### Fixed
+- **Validator can no longer crash on a degenerate canvas:** `width`/`height` of `0` (or `false`) previously flowed into `measure_ui_layer_layout`, which divides by the canvas size and raised `ZeroDivisionError` instead of returning a report. `_safe_int` now rejects booleans, and after an `invalid-dimensions`/`invalid-fps` error the validator continues its remaining checks with safe defaults (1080x1920 @ 24fps).
+- **Explicit YAML null is a validation error on numeric fields:** a present-but-null value (`haze:`, `seed:`, `transition_duration:`, layer timing fields, coordinates/dimensions/`depth`) used to slip past the `is not None` guards and crash the engines at render time (`float(None)`). Null now fails the same type rules as any other non-number.
+- **`scale` must be positive:** the validator rejects `scale <= 0` (`invalid-render-field-range`), and the skyline plate loops in both engines floor their step (`max(8.0, ...)`, plus floored window steps in the SVG compiler) so a non-positive scale can never stall rendering even when validation is bypassed.
+- **Coordinate checks use `_is_number` consistently:** numeric strings such as `x: "0.5"` previously passed through `float()`; coordinates, dimensions, and `depth` now reject strings, booleans, and null alike.
+- **SVG actor anchor parity:** the procedural silhouette in `svg_compiler.py` now honours `anchor: "top-left"` exactly like the Pillow engine (ground point offset by +24/+134 units at scale 1.0); it was previously only applied to PNG sprites.
+- **`dump_yaml_stdlib` empty-container corruption:** an empty dict inside a list (or an empty dict/list as a value inside a list item's mapping) was serialized as the quoted string `"{}"` / `"[]"` and re-parsed as a string. Empty containers now round-trip as `{}` / `[]`.
+
+### Changed
+- **CI:** the cross-platform regression matrix now runs the round-2, round-3, and round-4 audit regression tests (one `-k` invocation per round) instead of round 2 only.
+
 ## [1.1.1] - 2026-12-09
 
 ### Fixed

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-validate_dsl.py (v1.1.1): Strict, transparent pre-render validator for
+validate_dsl.py (v1.1.2): Strict, transparent pre-render validator for
 LayerCut DSL (.yaml, .yml, .json) storyboards.
 
 Checks:
@@ -63,19 +63,16 @@ def compute_overlap_fraction(
 def _validate_normalized_coords(layer: dict, sid: str, li: int, errors: list[dict]) -> bool:
     ok = True
     for pos_field in ("x", "y"):
-        if pos_field in layer and layer[pos_field] is not None:
-            if isinstance(layer[pos_field], bool):
+        if pos_field in layer:
+            # _is_number rejects bool, explicit null, and numeric strings
+            # alike: the engines call float() on these fields, and a value
+            # like "0.5" or None must fail here, not slip through float().
+            if not _is_number(layer[pos_field]):
                 errors.append({"rule": "invalid-coordinate-type", "scene": sid, "layer": li,
                                "detail": f"`{pos_field}` must be a normalized float (0.0-1.0), got {layer[pos_field]!r}."})
                 ok = False
                 continue
-            try:
-                val = float(layer[pos_field])
-            except (TypeError, ValueError):
-                errors.append({"rule": "invalid-coordinate-type", "scene": sid, "layer": li,
-                               "detail": f"`{pos_field}` must be a normalized float (0.0-1.0), got {layer[pos_field]!r}."})
-                ok = False
-                continue
+            val = float(layer[pos_field])
             if val < -0.25 or val > 1.25:
                 hint = " (looks like pixel coordinates; use normalized 0.0-1.0 ratios)" if abs(val) > 2.0 else ""
                 errors.append({
@@ -87,19 +84,13 @@ def _validate_normalized_coords(layer: dict, sid: str, li: int, errors: list[dic
                 ok = False
 
     for dim_field, max_v in [("w", 1.5), ("h", 1.5), ("height", 1.2), ("radius", 0.6), ("font_size", 0.35), ("max_width", 1.0)]:
-        if dim_field in layer and layer[dim_field] is not None:
-            if isinstance(layer[dim_field], bool):
+        if dim_field in layer:
+            if not _is_number(layer[dim_field]):
                 errors.append({"rule": "invalid-dimension-type", "scene": sid, "layer": li,
                                "detail": f"`{dim_field}` must be a positive normalized ratio, got {layer[dim_field]!r}."})
                 ok = False
                 continue
-            try:
-                val = float(layer[dim_field])
-            except (TypeError, ValueError):
-                errors.append({"rule": "invalid-dimension-type", "scene": sid, "layer": li,
-                               "detail": f"`{dim_field}` must be a positive normalized ratio, got {layer[dim_field]!r}."})
-                ok = False
-                continue
+            val = float(layer[dim_field])
             if val <= 0.0 or val > max_v:
                 hint = " (looks like pixel units; use normalized 0.0-1.0 ratios)" if val > 2.0 else ""
                 errors.append({
@@ -110,21 +101,17 @@ def _validate_normalized_coords(layer: dict, sid: str, li: int, errors: list[dic
                 })
                 ok = False
 
-    if "depth" in layer and layer["depth"] is not None:
-        if isinstance(layer["depth"], bool):
+    if "depth" in layer:
+        if not _is_number(layer["depth"]):
             errors.append({"rule": "invalid-depth-type", "scene": sid, "layer": li,
                            "detail": f"`depth` must be numeric, got {layer['depth']!r}."})
-            return False
-        try:
+            ok = False
+        else:
             dval = float(layer["depth"])
             if dval < 0.0 or dval > 2.0:
                 errors.append({"rule": "depth-out-of-range", "scene": sid, "layer": li,
                                "detail": f"`depth={dval:g}` must be in [0.0, 2.0]."})
                 ok = False
-        except (TypeError, ValueError):
-            errors.append({"rule": "invalid-depth-type", "scene": sid, "layer": li,
-                           "detail": f"`depth` must be numeric, got {layer['depth']!r}."})
-            ok = False
 
     return ok
 
@@ -152,6 +139,10 @@ def _safe_float(value, default: float) -> float:
 
 
 def _safe_int(value, default: int) -> int:
+    # bool must fall back to the default: int(float(False)) == 0 would
+    # otherwise turn `width: false` into a zero-width canvas downstream.
+    if isinstance(value, bool):
+        return default
     try:
         return int(float(value))
     except (TypeError, ValueError):
@@ -167,7 +158,7 @@ def validate_dsl(storyboard: dict, storyboard_dir: Path | None = None) -> dict:
 
     if not isinstance(storyboard, dict):
         return {
-            "valid": False, "version": "1.1.1", "safezone_profile": "landscape-5pct-bounds",
+            "valid": False, "version": "1.1.2", "safezone_profile": "landscape-5pct-bounds",
             "errors": [{"rule": "invalid-storyboard", "detail": "Storyboard root must be a mapping/object."}],
             "warnings": [], "skipped_checks": [], "total_duration_s": 0.0, "total_frames": 0,
         }
@@ -178,23 +169,33 @@ def validate_dsl(storyboard: dict, storyboard_dir: Path | None = None) -> dict:
                            "detail": f"`{field}` must be a number, got {storyboard[field]!r}; a safe default was used for the remaining checks."})
     # Root render fields: both engines call int()/float() on these at
     # construction time, so a non-numeric value must fail here, not crash
-    # the renderer. _is_number also rejects bool (True is not a seed).
+    # the renderer. _is_number also rejects bool (True is not a seed) and
+    # an explicit YAML null (`seed:` with no value) is an error too: the
+    # engines' .get(key, default) returns None for a present-but-null key.
     for field in ("seed", "vignette"):
-        if field in storyboard and storyboard[field] is not None and not _is_number(storyboard[field]):
+        if field in storyboard and not _is_number(storyboard[field]):
             errors.append({"rule": "invalid-root-field-type",
                            "detail": f"`{field}` must be a number, got {storyboard[field]!r}; a safe default was used for the remaining checks."})
     w = _safe_int(storyboard.get("width", 1080), 1080)
     h = _safe_int(storyboard.get("height", 1920), 1920)
     fps = _safe_int(storyboard.get("fps", 24), 24)
+
+    if w < 128 or h < 128:
+        errors.append({"rule": "invalid-dimensions", "detail": f"Canvas {w}x{h} is too small (minimum 128x128); safe defaults were used for the remaining checks."})
+        # Reset to safe defaults so the geometric checks below can never
+        # divide by a ~zero canvas (measure_ui_layer_layout divides by
+        # width/height): the validator must always return a report.
+        if w < 128:
+            w = 1080
+        if h < 128:
+            h = 1920
+    if fps < 1 or fps > 60:
+        errors.append({"rule": "invalid-fps", "detail": f"FPS {fps} out of range (1-60); a safe default was used for the remaining checks."})
+        fps = 24
     pal = storyboard.get("palette", "nusantara-gold")
     is_vertical = h > w
     safezone_profile = "vertical-9x16-hud" if is_vertical else "landscape-5pct-bounds"
     min_readable_px = max(20, int(round(0.017 * h)))
-
-    if w < 128 or h < 128:
-        errors.append({"rule": "invalid-dimensions", "detail": f"Canvas {w}x{h} is too small (minimum 128x128)."})
-    if fps < 1 or fps > 60:
-        errors.append({"rule": "invalid-fps", "detail": f"FPS {fps} out of range (1-60)."})
     if pal not in palettes:
         errors.append({"rule": "unknown-palette", "detail": f"Palette '{pal}' not found. Valid: {sorted(palettes.keys())}."})
 
@@ -203,7 +204,7 @@ def validate_dsl(storyboard: dict, storyboard_dir: Path | None = None) -> dict:
         errors.append({"rule": "missing-scenes", "detail": "Storyboard must contain a non-empty 'scenes' list."})
         return {
             "valid": False,
-            "version": "1.1.1",
+            "version": "1.1.2",
             "safezone_profile": safezone_profile,
             "errors": errors,
             "warnings": warnings,
@@ -237,7 +238,7 @@ def validate_dsl(storyboard: dict, storyboard_dir: Path | None = None) -> dict:
 
         # The engine calls float() on transition_duration at render time, so
         # a non-numeric or non-positive value must fail here, not mid-render.
-        if "transition_duration" in sc and sc["transition_duration"] is not None:
+        if "transition_duration" in sc:
             td = sc["transition_duration"]
             if not _is_number(td):
                 errors.append({"rule": "invalid-transition-duration-type", "scene": sid,
@@ -322,12 +323,17 @@ def validate_dsl(storyboard: dict, storyboard_dir: Path | None = None) -> dict:
 
             # Render-time numeric fields: both engines call float()/int()
             # on these while drawing, so a non-numeric value (or a bool,
-            # which _is_number rejects) must fail validation here instead
-            # of crashing the renderer mid-frame.
+            # which _is_number rejects, or an explicit null) must fail
+            # validation here instead of crashing the renderer mid-frame.
             for rfield in RENDER_NUMERIC_FIELDS:
-                if rfield in layer and layer[rfield] is not None and not _is_number(layer[rfield]):
+                if rfield in layer and not _is_number(layer[rfield]):
                     errors.append({"rule": "invalid-render-field-type", "scene": sid, "layer": li,
                                    "detail": f"`{rfield}` must be a number, got {layer[rfield]!r}."})
+                elif rfield == "scale" and rfield in layer and float(layer[rfield]) <= 0:
+                    # A non-positive scale makes the skyline plate loops
+                    # step by <= 0 and never terminate.
+                    errors.append({"rule": "invalid-render-field-range", "scene": sid, "layer": li,
+                                   "detail": f"`scale` must be > 0, got {layer[rfield]!r}."})
 
             # Always check external image src (non-geometric)
             if ltype == "image_layer":
@@ -345,7 +351,7 @@ def validate_dsl(storyboard: dict, storyboard_dir: Path | None = None) -> dict:
             # Timed world layers (actor / image) get the same window checks as UI layers
             if ltype in ("actor_layer", "image_layer"):
                 for tfield in ("start", "end", "enter_duration", "exit_duration"):
-                    if tfield in layer and layer[tfield] is not None and not _is_number(layer[tfield]):
+                    if tfield in layer and not _is_number(layer[tfield]):
                         errors.append({"rule": "invalid-layer-timing-type", "scene": sid, "layer": li,
                                        "detail": f"`{tfield}` must be a number of seconds, got {layer[tfield]!r}."})
                 for tfield in ("enter_duration", "exit_duration"):
@@ -384,7 +390,7 @@ def validate_dsl(storyboard: dict, storyboard_dir: Path | None = None) -> dict:
                                    "detail": f"Unsupported exit animation '{exit_m}'. Valid: {sorted(SUPPORTED_UI_EXITS)}."})
 
                 for tfield in ("start", "end", "enter_duration", "exit_duration"):
-                    if tfield in layer and layer[tfield] is not None and not _is_number(layer[tfield]):
+                    if tfield in layer and not _is_number(layer[tfield]):
                         errors.append({"rule": "invalid-layer-timing-type", "scene": sid, "layer": li,
                                        "detail": f"`{tfield}` must be a number of seconds, got {layer[tfield]!r}."})
                 for tfield in ("enter_duration", "exit_duration"):
@@ -496,7 +502,7 @@ def validate_dsl(storyboard: dict, storyboard_dir: Path | None = None) -> dict:
 
     return {
         "valid": len(errors) == 0,
-        "version": "1.1.1",
+        "version": "1.1.2",
         "dimensions": f"{w}x{h}",
         "fps": fps,
         "palette": pal,

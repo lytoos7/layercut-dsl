@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-svg_compiler.py (v1.1.1): Deterministic LayerCut DSL -> Vector SVG compiler.
+svg_compiler.py (v1.1.2): Deterministic LayerCut DSL -> Vector SVG compiler.
 Compiles any frame of a YAML/JSON LayerCut storyboard into a standalone
 <svg viewBox="0 0 W H"> document with 2.5D depth-stratified parallax transforms,
 multi-stop sky gradients, flat-cinematic silhouettes, animated actors, particles,
@@ -269,6 +269,14 @@ class LayerCutSVGCompiler:
                     els.append(self._masked_haze_els(mask_uri, ix, iy, tw, th, fog, min(0.65, haze), flip=flip))
                 return "".join(els)
 
+        # Procedural silhouette: honour anchor "top-left" exactly like the
+        # Pillow engine — (x, y) is then the top-left of the figure's
+        # bounding box (~48 units wide, ~134 units tall at scale 1.0),
+        # whose ground point sits at (cx + 24*asc, cy + 134*asc).
+        if layer.get("anchor", DEFAULT_ANCHOR.get("actor_layer", "center")) == "top-left":
+            cx += 24 * asc
+            cy += 134 * asc
+
         els = []
         if variant == "crowd":
             offsets = [(-48, 0, 0.85), (0, -4, 1.0), (46, 2, 0.90)]
@@ -510,11 +518,13 @@ class LayerCutSVGCompiler:
                         parts.append(f'<circle cx="{sx-hw*0.46:.1f}" cy="{sy-hh-8*ssc:.1f}" r="{6*ssc:.1f}" fill="{acc}"/>')
 
                 elif variant == "skyline":
-                    # Row of towers with lit windows, seeded like the Pillow plate
+                    # Row of towers with lit windows, seeded like the Pillow plate.
+                    # All loop steps are floored: a non-positive `scale`
+                    # (asc <= 0) would otherwise stall every loop below.
                     rng_sky = random.Random(lseed + 55)
                     x_cur = -w * 0.25
                     while x_cur < w * 1.25:
-                        bw_s = rng_sky.uniform(55, 135) * asc
+                        bw_s = max(8.0, rng_sky.uniform(55, 135) * asc)
                         bh_s = rng_sky.uniform(110, 390) * asc
                         parts.append(f'<rect x="{x_cur:.1f}" y="{base_y - bh_s:.1f}" width="{bw_s - 4*asc:.1f}" height="{bh_s + h*0.4:.1f}" fill="{col}"/>')
                         wy = base_y - bh_s + 18 * asc
@@ -523,8 +533,8 @@ class LayerCutSVGCompiler:
                             while wx < x_cur + bw_s - 14 * asc:
                                 if rng_sky.random() < 0.28:
                                     parts.append(f'<rect x="{wx:.1f}" y="{wy:.1f}" width="{8*asc:.1f}" height="{10*asc:.1f}" fill="{acc}"/>')
-                                wx += 18 * asc
-                            wy += 24 * asc
+                                wx += max(1.0, 18 * asc)
+                            wy += max(1.0, 24 * asc)
                         x_cur += bw_s
 
                 elif variant == "arches":

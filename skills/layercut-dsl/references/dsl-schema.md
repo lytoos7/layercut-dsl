@@ -1,4 +1,4 @@
-# LayerCut DSL Schema (`v1.1.1`)
+# LayerCut DSL Schema (`v1.1.2`)
 
 Storyboards can be authored in **YAML (`.yaml` / `.yml`)** or **JSON (`.json`)**. All spatial coordinates (`x`, `y`, `w`, `h`, `radius`, `font_size`) are **normalized canvas ratios (`0.0` to `1.0`) — NOT pixels**. Out-of-range pixel values are rejected as schema `ERROR`s.
 

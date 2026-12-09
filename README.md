@@ -1,6 +1,6 @@
 <p align="center"><img src="logo.png" alt="LayerCut DSL logo" width="220"></p>
 
-# 🏔️ LayerCut DSL (`v1.1.1`)
+# 🏔️ LayerCut DSL (`v1.1.2`)
 
 > **Zero-browser 2.5D flat cinematic diorama, parallax, & vector SVG video engine driven by concise YAML.**  
 > Turn 40-line YAML storyboards or `.srt` narrations into depth-stratified 9:16 Reels/Shorts/TikTok or 16:9 widescreen establishing shots — with both a fast tight-bbox **Pillow** backend and a **YAML → Vector SVG (`resvg`)** compiler (no Chromium, no Node.js, no PyYAML required).

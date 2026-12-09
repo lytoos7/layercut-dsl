@@ -870,5 +870,116 @@ class TestAuditRound3Fixes(unittest.TestCase):
         self.assertTrue(report["valid"], report["errors"])
 
 
+class TestAuditRound4Fixes(unittest.TestCase):
+    """Regression tests for the round-4 external audit findings (v1.1.2)."""
+
+    # ---- Item 1: degenerate canvas size must never crash the validator ---
+    def test_r4_validator_survives_zero_and_false_dimensions(self):
+        ui_layer = {"type": "title_card", "title": "Halo", "x": 0.5, "y": 0.4}
+        for wv, hv in ((0, 1920), (False, 1920), (1080, 0), (1080, False)):
+            sb = {"width": wv, "height": hv,
+                  "scenes": [{"id": "s1", "duration": 3.0, "layers": [dict(ui_layer)]}]}
+            # Before the fix this raised ZeroDivisionError inside
+            # measure_ui_layer_layout (division by the ~zero canvas).
+            report = validator.validate_dsl(sb)
+            self.assertFalse(report["valid"])
+            self.assertTrue(report["errors"])
+            rules = [e["rule"] for e in report["errors"]]
+            self.assertTrue(
+                "invalid-dimensions" in rules or "invalid-root-field-type" in rules,
+                f"width={wv!r} height={hv!r}: unexpected rules {rules}",
+            )
+
+    # ---- Item 2: explicit YAML null on numeric fields is an error --------
+    def test_r4_validator_rejects_explicit_null_numeric_fields(self):
+        sb = {"seed": None, "vignette": None,
+              "scenes": [{"id": "s1", "duration": 3.0, "transition_duration": None,
+                          "layers": [
+                              {"type": "architecture", "variant": "skyline", "haze": None, "scale": None},
+                              {"type": "title_card", "title": "Halo", "x": None, "y": 0.4, "start": None},
+                          ]}]}
+        report = validator.validate_dsl(sb)
+        self.assertFalse(report["valid"])
+        rules = [e["rule"] for e in report["errors"]]
+        # Root seed + vignette (2), scene transition_duration (1).
+        self.assertEqual(rules.count("invalid-root-field-type"), 2)
+        self.assertEqual(rules.count("invalid-transition-duration-type"), 1)
+        # Layer haze + scale.
+        self.assertEqual(rules.count("invalid-render-field-type"), 2)
+        # UI layer x: null and start: null.
+        self.assertIn("invalid-coordinate-type", rules)
+        self.assertIn("invalid-layer-timing-type", rules)
+
+    # ---- Item 3: scale <= 0 rejected; skyline loops terminate anyway -----
+    def test_r4_validator_rejects_nonpositive_scale(self):
+        for bad_scale in (0, -1.5):
+            sb = {"scenes": [{"id": "s1", "duration": 2.0, "layers": [
+                {"type": "architecture", "variant": "skyline", "scale": bad_scale}]}]}
+            report = validator.validate_dsl(sb)
+            self.assertFalse(report["valid"])
+            rules = [e["rule"] for e in report["errors"]]
+            self.assertIn("invalid-render-field-range", rules)
+
+    def test_r4_skyline_loops_terminate_with_zero_scale(self):
+        # Defence in depth: even bypassing the validator, a zero scale must
+        # not hang either engine (loop steps are floored).
+        pal = engine.load_palettes()["nusantara-gold"]
+        img = engine.render_architecture_plate(
+            400, 300, 0, 0, 400, 300,
+            {"type": "architecture", "variant": "skyline", "scale": 0}, pal, 42)
+        self.assertEqual(img.size, (400, 300))
+
+        sb = {"width": 540, "height": 960, "fps": 12, "palette": "desert-amber",
+              "scenes": [{"id": "s1", "duration": 2.0, "layers": [
+                  {"type": "sky_gradient"},
+                  {"type": "architecture", "variant": "skyline", "scale": 0}]}]}
+        svg = svgcomp.LayerCutSVGCompiler(sb).compile_frame_svg(0)
+        ET.fromstring(svg)
+
+    # ---- Item 4: numeric strings no longer pass coordinate checks --------
+    def test_r4_validator_rejects_string_coordinates(self):
+        sb = {"scenes": [{"id": "s1", "duration": 3.0, "layers": [
+            {"type": "title_card", "title": "Halo", "x": "0.5", "y": 0.4, "w": "0.4", "depth": "1.0"}]}]}
+        report = validator.validate_dsl(sb)
+        self.assertFalse(report["valid"])
+        rules = [e["rule"] for e in report["errors"]]
+        self.assertIn("invalid-coordinate-type", rules)   # x: "0.5"
+        self.assertIn("invalid-dimension-type", rules)    # w: "0.4"
+        self.assertIn("invalid-depth-type", rules)        # depth: "1.0"
+
+    # ---- Item 5: SVG procedural actor honours anchor "top-left" ----------
+    def test_r4_svg_actor_top_left_anchor_offsets_silhouette(self):
+        import re as _re
+
+        def head_xy(anchor):
+            sb = {"width": 540, "height": 960, "fps": 12, "palette": "desert-amber",
+                  "scenes": [{"id": "s1", "duration": 2.0, "layers": [
+                      {"type": "sky_gradient"},
+                      {"type": "actor_layer", "x": 0.36, "y": 0.72, "anchor": anchor}]}]}
+            svg = svgcomp.LayerCutSVGCompiler(sb).compile_frame_svg(0)
+            m = _re.search(r'<circle cx="([\d.-]+)" cy="([\d.-]+)" r="6\.5"', svg)
+            self.assertIsNotNone(m, "procedural actor head circle not found")
+            return float(m.group(1)), float(m.group(2))
+
+        cx_c, cy_c = head_xy("center")
+        cx_t, cy_t = head_xy("top-left")
+        # asc = 1.0 * min(540, 960) / 1080 = 0.5; the Pillow engine offsets
+        # the ground point by (+24*asc, +134*asc) for anchor "top-left".
+        self.assertAlmostEqual(cx_t - cx_c, 24 * 0.5)
+        self.assertAlmostEqual(cy_t - cy_c, 134 * 0.5)
+
+    # ---- Item 6: dump_yaml_stdlib keeps empty containers intact ----------
+    def test_r4_dump_yaml_empty_containers_round_trip(self):
+        data = {"scenes": [
+            {"id": "s1", "layers": [{}]},
+            {"id": "s2", "meta": {}, "tags": []},
+            {"id": "s3", "layers": [], "extra": [{"a": {}}, {"b": []}]},
+        ]}
+        dumped = parser.dump_yaml_stdlib(data)
+        self.assertNotIn('"{}"', dumped)
+        self.assertNotIn('"[]"', dumped)
+        self.assertEqual(parser.parse_yaml_stdlib(dumped), data)
+
+
 if __name__ == "__main__":
     unittest.main()
