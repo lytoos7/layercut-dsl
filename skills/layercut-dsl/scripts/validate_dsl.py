@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-validate_dsl.py (v1.1.2): Strict, transparent pre-render validator for
+validate_dsl.py (v1.1.3): Strict, transparent pre-render validator for
 LayerCut DSL (.yaml, .yml, .json) storyboards.
 
 Checks:
@@ -158,7 +158,7 @@ def validate_dsl(storyboard: dict, storyboard_dir: Path | None = None) -> dict:
 
     if not isinstance(storyboard, dict):
         return {
-            "valid": False, "version": "1.1.2", "safezone_profile": "landscape-5pct-bounds",
+            "valid": False, "version": "1.1.3", "safezone_profile": "landscape-5pct-bounds",
             "errors": [{"rule": "invalid-storyboard", "detail": "Storyboard root must be a mapping/object."}],
             "warnings": [], "skipped_checks": [], "total_duration_s": 0.0, "total_frames": 0,
         }
@@ -204,7 +204,7 @@ def validate_dsl(storyboard: dict, storyboard_dir: Path | None = None) -> dict:
         errors.append({"rule": "missing-scenes", "detail": "Storyboard must contain a non-empty 'scenes' list."})
         return {
             "valid": False,
-            "version": "1.1.2",
+            "version": "1.1.3",
             "safezone_profile": safezone_profile,
             "errors": errors,
             "warnings": warnings,
@@ -274,8 +274,16 @@ def validate_dsl(storyboard: dict, storyboard_dir: Path | None = None) -> dict:
                 elif any(float(v) < 0.85 or float(v) > 1.45 for v in z):
                     warnings.append({"rule": "extreme-camera-zoom", "scene": sid, "detail": f"`camera.zoom={z}` outside comfortable [0.85, 1.45] range."})
 
+        if "layers" in sc and not isinstance(sc["layers"], list):
+            # Round-5 audit: an explicit null (or any non-list) `layers`
+            # used to fall through to the empty-scene warning below and
+            # still report valid, then crash both renderers with a
+            # TypeError when they iterated it.
+            errors.append({"rule": "invalid-layers-type", "scene": sid,
+                           "detail": f"`layers` must be a list of layer mappings, got {type(sc['layers']).__name__}."})
+            continue
         layers = sc.get("layers", [])
-        if not isinstance(layers, list) or not layers:
+        if not layers:
             warnings.append({"rule": "empty-scene", "scene": sid, "detail": "Scene has no layers."})
             continue
 
@@ -502,7 +510,7 @@ def validate_dsl(storyboard: dict, storyboard_dir: Path | None = None) -> dict:
 
     return {
         "valid": len(errors) == 0,
-        "version": "1.1.2",
+        "version": "1.1.3",
         "dimensions": f"{w}x{h}",
         "fps": fps,
         "palette": pal,

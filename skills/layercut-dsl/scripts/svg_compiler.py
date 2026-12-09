@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-svg_compiler.py (v1.1.2): Deterministic LayerCut DSL -> Vector SVG compiler.
+svg_compiler.py (v1.1.3): Deterministic LayerCut DSL -> Vector SVG compiler.
 Compiles any frame of a YAML/JSON LayerCut storyboard into a standalone
 <svg viewBox="0 0 W H"> document with 2.5D depth-stratified parallax transforms,
 multi-stop sky gradients, flat-cinematic silhouettes, animated actors, particles,
@@ -348,7 +348,7 @@ class LayerCutSVGCompiler:
         # Default sky fallback background
         body.append(f'<rect width="{w}" height="{h}" fill="{_rgb_hex(hex_to_rgb("sky_top", palette))}"/>')
 
-        for li, layer in enumerate(scene.get("layers", [])):
+        for li, layer in enumerate(scene.get("layers") or []):
             ltype = layer.get("type", "")
             lseed = self.seed + active_idx * 1009 + li * 97
             depth = float(layer.get("depth", {
@@ -691,7 +691,7 @@ class LayerCutSVGCompiler:
             body.append(f'<rect width="{w}" height="{h}" fill="url(#vig_{active_idx})"/>')
 
         # Screen-space UI layers
-        for li, layer in enumerate(scene.get("layers", [])):
+        for li, layer in enumerate(scene.get("layers") or []):
             ltype = layer.get("type", "")
             if ltype not in UI_LAYERS:
                 continue

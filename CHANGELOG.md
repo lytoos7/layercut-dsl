@@ -5,6 +5,15 @@ All notable changes to `layercut-dsl` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.3] - 2026-12-09
+
+### Fixed
+- **Non-list `layers` is now a validation error:** an explicit `layers:` null (or a string/number/mapping) previously produced only an `empty-scene` warning with `valid: True`, then crashed both renderers with `TypeError: 'NoneType' object is not iterable`. The validator now reports `invalid-layers-type`; an empty or missing `layers` still yields the `empty-scene` warning. As defence in depth, the layer loops in `layercut_engine.py` and `svg_compiler.py` iterate `scene.get("layers") or []`, so a null renders as an empty scene even when validation is bypassed.
+- **`dump_yaml_stdlib` nested-list corruption:** a non-empty list inside a list (e.g. `grid: [[1, 2], [3, 4]]`) was serialized as the quoted string `"[1, 2]"` and re-parsed as a string. Nested lists are now emitted as indented blocks and round-trip intact through both the stdlib parser and PyYAML.
+
+### Changed
+- **CI:** the cross-platform regression step now runs rounds 2–5 as a single combined `-k r2_ -k r3_ -k r4_ -k r5_` invocation. Sequential commands under PowerShell let an early round's failure be masked by a later round's success, because only the last command's exit code decided the step.
+
 ## [1.1.2] - 2026-12-09
 
 ### Fixed

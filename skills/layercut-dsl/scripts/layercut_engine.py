@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-layercut_engine.py (v1.1.2): High-speed zero-browser 2.5D flat cinematic
+layercut_engine.py (v1.1.3): High-speed zero-browser 2.5D flat cinematic
 illustration & parallax rendering engine built on Python 3.10+ and Pillow.
 
 Performance architecture (v1.0.1):
@@ -1463,7 +1463,7 @@ class LayerCutRenderer:
         cam_zoom = float(zm_rng[0]) + (float(zm_rng[1]) - float(zm_rng[0])) * u
 
         canvas = Image.new("RGB", (self.width, self.height), hex_to_rgb("sky_top", palette))
-        layers = scene.get("layers", [])
+        layers = scene.get("layers") or []
 
         for li, layer in enumerate(layers):
             ltype = layer.get("type", "")
@@ -1606,7 +1606,7 @@ class LayerCutRenderer:
                     "suggested_sfx": "cinematic_whoosh" if "wipe" in trans else "ambient_swell",
                     "detail": f"Transition '{trans}' into {sid}",
                 })
-            for layer in scene.get("layers", []):
+            for layer in scene.get("layers") or []:
                 lt = layer.get("type", "")
                 if lt in UI_LAYERS:
                     t_abs = s_start + float(layer.get("start", 0.0))

@@ -50,11 +50,13 @@ jobs:
     # Round-2 audit M6: the v1.1.0 fixes (spawn workers, pip packaging,
     # FFmpeg pipe handling, SVG rasterization) get coverage beyond the
     # Ubuntu/fork job above. Only the targeted audit-round tests run
-    # here (rounds 2-4, one -k invocation per round; add a line when a
-    # new round lands): they are font- and ffmpeg-independent (ffmpeg
-    # cases skip cleanly), so host differences cannot fail this job
-    # spuriously. The spawn test exercises the real spawn start method —
-    # the default on macOS.
+    # here (rounds 2-5, one combined -k invocation so a single exit
+    # code decides the step — sequential commands under PowerShell let
+    # an early round's failure be masked by a later round's success):
+    # they are font- and ffmpeg-independent (ffmpeg cases skip
+    # cleanly), so host differences cannot fail this job spuriously.
+    # The spawn test exercises the real spawn start method — the
+    # default on macOS.
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -72,11 +74,8 @@ jobs:
       - name: Install Pillow
         run: pip install -r requirements.txt
 
-      - name: Run audit-round regression tests (rounds 2-4)
-        run: |
-          python -m unittest discover -s tests -k r2_ -v
-          python -m unittest discover -s tests -k r3_ -v
-          python -m unittest discover -s tests -k r4_ -v
+      - name: Run audit-round regression tests (rounds 2-5)
+        run: python -m unittest discover -s tests -k r2_ -k r3_ -k r4_ -k r5_ -v
 
       - name: Smoke-test pip install --user and console entry points
         if: runner.os != 'Windows'

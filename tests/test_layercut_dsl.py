@@ -981,5 +981,54 @@ class TestAuditRound4Fixes(unittest.TestCase):
         self.assertEqual(parser.parse_yaml_stdlib(dumped), data)
 
 
+class TestAuditRound5Fixes(unittest.TestCase):
+    """Regression tests for the round-5 external audit findings (v1.1.3)."""
+
+    # ---- Item 1: non-list `layers` is a validation error, not a warning --
+    def test_r5_validator_rejects_non_list_layers(self):
+        for bad in (None, "oops", 42, {"type": "sky_gradient"}):
+            sb = {"width": 540, "height": 960,
+                  "scenes": [{"id": "s1", "duration": 3.0, "layers": bad}]}
+            report = validator.validate_dsl(sb)
+            self.assertFalse(report["valid"], f"layers={bad!r} must be invalid")
+            rules = [e["rule"] for e in report["errors"]]
+            self.assertIn("invalid-layers-type", rules)
+            warn_rules = [w["rule"] for w in report["warnings"]]
+            self.assertNotIn("empty-scene", warn_rules)
+
+    def test_r5_validator_still_warns_on_empty_or_missing_layers(self):
+        for scene in ({"id": "s1", "duration": 3.0, "layers": []},
+                      {"id": "s1", "duration": 3.0}):
+            sb = {"width": 540, "height": 960, "scenes": [scene]}
+            report = validator.validate_dsl(sb)
+            self.assertTrue(report["valid"])
+            self.assertEqual(report["errors"], [])
+            warn_rules = [w["rule"] for w in report["warnings"]]
+            self.assertIn("empty-scene", warn_rules)
+
+    def test_r5_renderers_survive_null_layers(self):
+        # Defence in depth: even bypassing the validator, a null `layers`
+        # must render as an empty scene instead of raising TypeError.
+        sb = {"width": 270, "height": 480, "fps": 12, "palette": "desert-amber",
+              "scenes": [{"id": "s1", "duration": 1.0, "layers": None}]}
+        img = engine.LayerCutRenderer(sb).render_frame(0)
+        self.assertEqual(img.size, (270, 480))
+        svg = svgcomp.LayerCutSVGCompiler(sb).compile_frame_svg(0)
+        ET.fromstring(svg)
+
+    # ---- Item 3: nested lists serialize as blocks and round-trip --------
+    def test_r5_dump_yaml_nested_lists_round_trip(self):
+        data = {
+            "grid": [[1, 2], [3, 4]],
+            "rows": [{"cells": [[5, 6], [7]]}],
+            "deep": [[["a", "b"], []], [[True, None]]],
+            "mixed": [1, [2, 3], {"k": [[4]]}],
+        }
+        dumped = parser.dump_yaml_stdlib(data)
+        self.assertNotIn('"[1, 2]"', dumped)
+        self.assertNotIn('"[5, 6]"', dumped)
+        self.assertEqual(parser.parse_yaml_stdlib(dumped), data)
+
+
 if __name__ == "__main__":
     unittest.main()

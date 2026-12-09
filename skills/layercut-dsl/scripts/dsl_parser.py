@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-dsl_parser.py (v1.1.2): Zero-dependency YAML & JSON storyboard loader for LayerCut DSL.
+dsl_parser.py (v1.1.3): Zero-dependency YAML & JSON storyboard loader for LayerCut DSL.
 Uses PyYAML automatically if installed; otherwise uses a clean built-in parser
 supporting nested mappings, sequences, inline arrays [a, b], quoted strings,
 booleans, numbers, null, and # comments.
@@ -352,6 +352,13 @@ def dump_yaml_stdlib(obj: Any, indent: int = 0) -> str:
                 lines.append(f"{sp}- {{}}")
             elif isinstance(item, list) and not item:
                 lines.append(f"{sp}- []")
+            elif isinstance(item, list):
+                # Nested list: emit a bare "-" and recurse one level
+                # deeper. Routing it through fmt_scalar would stringify
+                # it into a quoted "[1, 2]" and corrupt the value on
+                # re-parse (round-5 audit).
+                lines.append(f"{sp}-")
+                lines.append(dump_yaml_stdlib(item, indent + 2))
             else:
                 lines.append(f"{sp}- {fmt_scalar(item)}")
         return "\n".join(lines)
