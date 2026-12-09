@@ -5,6 +5,16 @@ All notable changes to `layercut-dsl` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.1] - 2026-12-09
+
+### Fixed
+- **SVG haze mask no longer depends on an SVG filter:** the mask image is now a pre-rendered white-RGBA copy of the source (RGB pinned to white, alpha copied from the source) embedded as a PNG data URI, replacing the `feColorMatrix` filter normalisation. CairoSVG — the preferred in-process rasterizer — does not implement `feColorMatrix`, so the old mask silently depended on renderer-specific behaviour; the mask value now equals the source alpha in CairoSVG, resvg, and browsers alike.
+- **Validator render-field types:** the validator now type-checks every numeric field the engines convert at render time (`seed`, `vignette`, `scale`, `haze`, `glow`, `ridges`, `peaks`, `count`, `speed`, `sprite_fps`, `mid_stop`, `shimmer_x`, at layer level and `seed`/`vignette` at storyboard level). Mistyped values fail validation instead of crashing the renderer mid-frame.
+- **Bool is not a number:** `width`/`height`/`fps`, scene `duration`, camera `pan_x`/`pan_y`/`zoom`, and layer coordinates/dimensions/`depth` now reject booleans through the same `_is_number` check as the other numeric fields (`fps: true` previously validated as 1 fps).
+
+### Changed
+- **License:** the LayerCut DSL Commercial License now states its scope per buyer — one license covers one buyer (an individual or a single company) across that buyer's own projects — and lists CairoSVG (LGPL-3.0) among the optional third-party components.
+
 ## [1.1.0] - 2026-12-07
 
 ### Added

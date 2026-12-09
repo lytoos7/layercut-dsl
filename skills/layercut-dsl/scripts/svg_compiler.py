@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-svg_compiler.py (v1.1.0): Deterministic LayerCut DSL -> Vector SVG compiler.
+svg_compiler.py (v1.1.1): Deterministic LayerCut DSL -> Vector SVG compiler.
 Compiles any frame of a YAML/JSON LayerCut storyboard into a standalone
 <svg viewBox="0 0 W H"> document with 2.5D depth-stratified parallax transforms,
 multi-stop sky gradients, flat-cinematic silhouettes, animated actors, particles,
@@ -11,6 +11,7 @@ Can be exported directly (--export-svg) or rasterized via `resvg` (--backend res
 
 import base64
 import html
+import io
 import math
 import random
 import sys
@@ -71,7 +72,7 @@ class LayerCutSVGCompiler:
         self.storyboard_dir = storyboard_dir or Path(".")
         self.warnings: list[str] = []
         self._haze_seq = 0
-        self._asset_cache: dict[str, tuple[str, int, int] | None] = {}
+        self._asset_cache: dict[str, tuple[str, str, int, int] | None] = {}
         self.proxy_scale = max(0.2, min(1.0, float(proxy_scale)))
         self.palettes = load_palettes()
         pal_name = storyboard.get("palette", "nusantara-gold")
@@ -105,16 +106,19 @@ class LayerCutSVGCompiler:
         if msg not in self.warnings:
             self.warnings.append(msg)
 
-    def _resolve_asset(self, src: str) -> tuple[str, int, int] | None:
+    def _resolve_asset(self, src: str) -> tuple[str, str, int, int] | None:
         """
-        Resolve an image asset to (data_uri, native_w, native_h), embedding
-        the file so compiled SVGs stay self-contained and rasterizers
-        (resvg/CairoSVG) can find the pixels regardless of working directory.
+        Resolve an image asset to (data_uri, mask_uri, native_w, native_h),
+        embedding the file so compiled SVGs stay self-contained and
+        rasterizers (resvg/CairoSVG) can find the pixels regardless of
+        working directory. `mask_uri` is a white-RGBA PNG whose alpha channel
+        is copied from the source image; haze masks use it so the mask value
+        equals the source alpha in every rasterizer (see _masked_haze_els).
         Returns None when the file cannot be found.
         """
         if src in self._asset_cache:
             return self._asset_cache[src]
-        result: tuple[str, int, int] | None = None
+        result: tuple[str, str, int, int] | None = None
         p = Path(src)
         if not p.is_absolute():
             p = self.storyboard_dir / src
@@ -123,33 +127,40 @@ class LayerCutSVGCompiler:
                 from PIL import Image as _PILImage
                 with _PILImage.open(p) as im:
                     nw, nh = im.size
+                    rgba = im.convert("RGBA")
                 mime = "image/png" if p.suffix.lower() == ".png" else "image/jpeg"
                 uri = f"data:{mime};base64," + base64.b64encode(p.read_bytes()).decode("ascii")
-                result = (uri, max(1, nw), max(1, nh))
+                white = _PILImage.new("RGBA", rgba.size, (255, 255, 255, 255))
+                white.putalpha(rgba.split()[3])
+                buf = io.BytesIO()
+                white.save(buf, format="PNG")
+                mask_uri = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+                result = (uri, mask_uri, max(1, nw), max(1, nh))
             except Exception:
                 result = None
         self._asset_cache[src] = result
         return result
 
-    def _masked_haze_els(self, uri: str, ix: float, iy: float, tw: float, th: float,
+    def _masked_haze_els(self, mask_uri: str, ix: float, iy: float, tw: float, th: float,
                          fog_hex: str, opacity: float, flip: str = "") -> str:
         """
         Fog overlay masked by the image's own alpha channel, mirroring the
         Pillow engine (which multiplies the fog alpha by the image alpha so
-        transparent cutouts stay invisible). The mask image is normalised to
-        white through an feColorMatrix filter so the mask luminance equals
-        the source alpha regardless of how dark the opaque pixels are.
+        transparent cutouts stay invisible). The mask image is a pre-rendered
+        white-RGBA copy of the source (RGB pinned to white, alpha copied from
+        the source), so the mask value equals the source alpha whether the
+        rasterizer computes mask luminance (white x alpha = alpha) or uses
+        the alpha channel directly. No <filter> is involved: CairoSVG — the
+        preferred in-process rasterizer — does not implement feColorMatrix,
+        so the previous filter-based normalisation was silently ignored
+        there and the mask depended on renderer-specific quirks.
         """
         self._haze_seq += 1
-        fid = f"haze_alpha_{self._haze_seq}"
         mid = f"haze_mask_{self._haze_seq}"
         return (
             f'<defs>'
-            f'<filter id="{fid}" x="0%" y="0%" width="100%" height="100%">'
-            f'<feColorMatrix type="matrix" values="0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 1 0"/>'
-            f'</filter>'
             f'<mask id="{mid}" maskUnits="userSpaceOnUse" x="{ix:.1f}" y="{iy:.1f}" width="{tw:.1f}" height="{th:.1f}">'
-            f'<image href="{uri}" x="{ix:.1f}" y="{iy:.1f}" width="{tw:.1f}" height="{th:.1f}" filter="url(#{fid})"{flip}/>'
+            f'<image href="{mask_uri}" x="{ix:.1f}" y="{iy:.1f}" width="{tw:.1f}" height="{th:.1f}"{flip}/>'
             f'</mask>'
             f'</defs>'
             f'<rect x="{ix:.1f}" y="{iy:.1f}" width="{tw:.1f}" height="{th:.1f}" fill="{fog_hex}" '
@@ -243,7 +254,7 @@ class LayerCutSVGCompiler:
             if asset is None:
                 self._warn_once(f"actor_layer sprite '{sprite_src}' not found; procedural silhouette used instead.")
             else:
-                uri, nw, nh = asset
+                uri, mask_uri, nw, nh = asset
                 tw = max(12.0, float(layer.get("w", 0.22)) * float(layer.get("scale", 1.0)) * w)
                 th = tw * nh / max(1, nw)
                 anchor = layer.get("anchor", DEFAULT_ANCHOR.get("actor_layer", "center"))
@@ -255,7 +266,7 @@ class LayerCutSVGCompiler:
                 els = [f'<image href="{uri}" x="{ix:.1f}" y="{iy:.1f}" width="{tw:.1f}" height="{th:.1f}"{flip}/>']
                 if haze > 0.0:
                     fog = _haze_hex("haze_color", palette, haze=0.0)
-                    els.append(self._masked_haze_els(uri, ix, iy, tw, th, fog, min(0.65, haze), flip=flip))
+                    els.append(self._masked_haze_els(mask_uri, ix, iy, tw, th, fog, min(0.65, haze), flip=flip))
                 return "".join(els)
 
         els = []
@@ -547,7 +558,7 @@ class LayerCutSVGCompiler:
                 else:
                     m_dx, m_dy, m_op, m_scale = self._layer_motion(layer, local_t, dur)
                     if m_op > 0.02:
-                        uri, nw, nh = asset
+                        uri, mask_uri, nw, nh = asset
                         tw = float(layer.get("w", 0.50)) * w
                         th = tw * nh / max(1, nw)
                         anchor = layer.get("anchor", DEFAULT_ANCHOR.get("image_layer", "center"))
@@ -561,7 +572,7 @@ class LayerCutSVGCompiler:
                         haze = float(layer.get("haze", 0.0))
                         if haze > 0.0:
                             fog = _haze_hex("haze_color", palette, haze=0.0)
-                            els.append(self._masked_haze_els(uri, ix, iy, tw, th, fog, min(0.65, haze)))
+                            els.append(self._masked_haze_els(mask_uri, ix, iy, tw, th, fog, min(0.65, haze)))
                         body.append(f'<g transform="{tf}"><g transform="{motion_tf}" opacity="{m_op:.3f}">{"".join(els)}</g></g>')
 
             elif ltype == "actor_layer":

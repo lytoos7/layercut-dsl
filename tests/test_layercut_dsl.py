@@ -750,5 +750,125 @@ class TestAuditRound2Fixes(unittest.TestCase):
             self.assertGreater(out_mp4.stat().st_size, 0)
 
 
+class TestAuditRound3Fixes(unittest.TestCase):
+    """Regression tests for the round-3 external audit findings (N1, N2)."""
+
+    # ---- N1: haze mask must not rely on an SVG <filter> -------------------
+    def test_r3_svg_haze_mask_uses_white_alpha_image_without_filter(self):
+        import base64 as _b64
+        import io as _io
+        with tempfile.TemporaryDirectory() as td:
+            plate = Path(td) / "plate.png"
+            img = Image.new("RGBA", (80, 80), (10, 10, 10, 255))
+            alpha = img.split()[3]
+            alpha.paste(0, (40, 0, 80, 80))
+            img.putalpha(alpha)
+            img.save(plate)
+            sb = {
+                "width": 540, "height": 960, "fps": 12, "palette": "desert-amber",
+                "scenes": [{"id": "s1", "duration": 2.0, "layers": [
+                    {"type": "sky_gradient"},
+                    {"type": "image_layer", "src": "plate.png", "x": 0.5, "y": 0.5, "w": 0.4, "haze": 0.4},
+                ]}],
+            }
+            comp = svgcomp.LayerCutSVGCompiler(sb, storyboard_dir=Path(td))
+            svg = comp.compile_frame_svg(6)
+            ET.fromstring(svg)
+            # No filter anywhere: CairoSVG ignores feColorMatrix, so the old
+            # filter-normalised mask was renderer-dependent.
+            self.assertNotIn("<filter", svg)
+            self.assertNotIn("feColorMatrix", svg)
+            self.assertIn("<mask", svg)
+            self.assertIn('mask="url(#haze_mask_', svg)
+            # The mask image must be the white-RGBA copy: decode every PNG
+            # data URI in the mask and require one whose RGB is all white
+            # and whose alpha reproduces the source (opaque left half,
+            # transparent right half).
+            mask_section = svg[svg.index("<mask"):svg.index("</mask>")]
+            found = False
+            for uri in mask_section.split('href="')[1:]:
+                uri = uri.split('"', 1)[0]
+                if not uri.startswith("data:image/png;base64,"):
+                    continue
+                mim = Image.open(_io.BytesIO(_b64.b64decode(uri.split(",", 1)[1]))).convert("RGBA")
+                px = mim.load()
+                if px[5, 40][:3] == (255, 255, 255) and px[5, 40][3] == 255 and px[75, 40][3] == 0:
+                    found = True
+            self.assertTrue(found, "mask does not contain a white-RGBA copy of the source alpha")
+
+    def test_r3_svg_haze_mask_also_used_for_actor_sprites(self):
+        with tempfile.TemporaryDirectory() as td:
+            plate = Path(td) / "plate.png"
+            Image.new("RGBA", (40, 40), (30, 30, 30, 255)).save(plate)
+            sb = {
+                "width": 540, "height": 960, "fps": 12, "palette": "desert-amber",
+                "scenes": [{"id": "s1", "duration": 2.0, "layers": [
+                    {"type": "sky_gradient"},
+                    {"type": "actor_layer", "src": "plate.png", "x": 0.4, "y": 0.8, "haze": 0.5},
+                ]}],
+            }
+            comp = svgcomp.LayerCutSVGCompiler(sb, storyboard_dir=Path(td))
+            svg = comp.compile_frame_svg(6)
+            ET.fromstring(svg)
+            self.assertNotIn("feColorMatrix", svg)
+            self.assertIn('mask="url(#haze_mask_', svg)
+
+    # ---- N2: render-time numeric fields must be type-validated -------------
+    def test_r3_validator_rejects_non_numeric_render_fields(self):
+        bad_layers = [
+            {"type": "mountains", "seed": "x", "haze": "thick", "ridges": "many", "peaks": "lots"},
+            {"type": "actor_layer", "scale": "big", "speed": "fast", "sprite_fps": "quick"},
+            {"type": "sky_gradient", "mid_stop": "mid", "glow": "bright"},
+            {"type": "ocean", "shimmer_x": "left", "count": "many", "speed": "slow"},
+        ]
+        sb = {"width": 540, "height": 960, "fps": 12,
+              "scenes": [{"id": "s1", "duration": 2.0, "layers": bad_layers}]}
+        report = validator.validate_dsl(sb)
+        self.assertFalse(report["valid"])
+        rules = [e["rule"] for e in report["errors"]]
+        # 4 + 3 + 2 + 3 mistyped render fields across the layers above.
+        self.assertEqual(rules.count("invalid-render-field-type"), 12)
+
+    def test_r3_validator_rejects_non_numeric_root_seed_and_vignette(self):
+        sb = {"width": 540, "height": 960, "fps": 12, "seed": "abc", "vignette": "dark",
+              "scenes": [{"id": "s1", "duration": 2.0, "layers": [{"type": "sky_gradient"}]}]}
+        report = validator.validate_dsl(sb)
+        self.assertFalse(report["valid"])
+        details = " ".join(e["detail"] for e in report["errors"] if e["rule"] == "invalid-root-field-type")
+        self.assertIn("`seed`", details)
+        self.assertIn("`vignette`", details)
+
+    def test_r3_validator_rejects_bool_as_number_everywhere(self):
+        sb = {"width": 540, "height": 960, "fps": True,
+              "scenes": [{"id": "s1", "duration": True,
+                          "camera": {"pan_x": [True, 0.0], "zoom": [1.0, True]},
+                          "layers": [{"type": "sky_gradient"}]}]}
+        report = validator.validate_dsl(sb)
+        self.assertFalse(report["valid"])
+        rules = [e["rule"] for e in report["errors"]]
+        self.assertIn("invalid-root-field-type", rules)       # fps: true
+        self.assertIn("invalid-duration-type", rules)         # duration: true
+        self.assertEqual(rules.count("invalid-camera-range"), 2)  # pan_x + zoom bools
+
+        sb2 = {"width": 540, "height": 960, "fps": 12,
+               "scenes": [{"id": "s1", "duration": 2.0, "layers": [
+                   {"type": "image_layer", "src": "nope.png", "x": True, "y": 0.5, "w": 0.4, "depth": True},
+               ]}]}
+        report2 = validator.validate_dsl(sb2)
+        rules2 = [e["rule"] for e in report2["errors"]]
+        self.assertIn("invalid-coordinate-type", rules2)      # x: true
+        self.assertIn("invalid-depth-type", rules2)           # depth: true
+
+    def test_r3_validator_accepts_numeric_render_fields(self):
+        sb = {"width": 540, "height": 960, "fps": 12, "seed": 7, "vignette": 0.3,
+              "scenes": [{"id": "s1", "duration": 2.0, "layers": [
+                  {"type": "mountains", "seed": 3, "haze": 0.2, "ridges": 2, "peaks": 9},
+                  {"type": "actor_layer", "scale": 1.0, "speed": 0.03, "sprite_fps": 6},
+                  {"type": "particles", "count": 36, "speed": 1.0},
+              ]}]}
+        report = validator.validate_dsl(sb)
+        self.assertTrue(report["valid"], report["errors"])
+
+
 if __name__ == "__main__":
     unittest.main()

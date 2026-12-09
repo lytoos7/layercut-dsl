@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-dsl_parser.py (v1.1.0): Zero-dependency YAML & JSON storyboard loader for LayerCut DSL.
+dsl_parser.py (v1.1.1): Zero-dependency YAML & JSON storyboard loader for LayerCut DSL.
 Uses PyYAML automatically if installed; otherwise uses a clean built-in parser
 supporting nested mappings, sequences, inline arrays [a, b], quoted strings,
 booleans, numbers, null, and # comments.

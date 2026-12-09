@@ -1,4 +1,4 @@
-# LayerCut DSL Schema (`v1.1.0`)
+# LayerCut DSL Schema (`v1.1.1`)
 
 Storyboards can be authored in **YAML (`.yaml` / `.yml`)** or **JSON (`.json`)**. All spatial coordinates (`x`, `y`, `w`, `h`, `radius`, `font_size`) are **normalized canvas ratios (`0.0` to `1.0`) — NOT pixels**. Out-of-range pixel values are rejected as schema `ERROR`s.
 
@@ -92,4 +92,4 @@ All UI layers support: `start`, `end`, `enter` (`fade`, `slide_up`, `slide_left`
 
 ## SVG Backend (`--export-svg` / `--backend resvg`)
 
-The SVG compiler supports the full layer set — including `image_layer` and actor PNG `src`/`sprites` (embedded as `<image>` data URIs), scene transitions, and `enter`/`exit` animations (including `pop`). It is a vector approximation of the Pillow raster: fine procedural detail (temple carvings, ocean shimmer bands) is simplified, `image_layer` haze becomes a flat overlay tint, and transition blends composite whole frames (including UI) just like the Pillow engine. Features that are approximated are announced by the CLI as `[SVG NOTE]` lines; nothing is dropped silently. Rasterization uses in-process CairoSVG when installed, otherwise one `resvg` subprocess per frame.
+The SVG compiler supports the full layer set — including `image_layer` and actor PNG `src`/`sprites` (embedded as `<image>` data URIs), scene transitions, and `enter`/`exit` animations (including `pop`). It is a vector approximation of the Pillow raster: fine procedural detail (temple carvings, ocean shimmer bands) is simplified, and transition blends composite whole frames (including UI) just like the Pillow engine. Haze on `image_layer` and actor sprites is masked by the image's own alpha channel — the compiler embeds a white-RGBA copy of the source (RGB pinned to white, alpha copied) as the mask image, so the fog covers exactly the opaque pixels in CairoSVG, resvg, and browsers alike, with no SVG filter involved. Features that are approximated are announced by the CLI as `[SVG NOTE]` lines; nothing is dropped silently. Rasterization uses in-process CairoSVG when installed, otherwise one `resvg` subprocess per frame.
